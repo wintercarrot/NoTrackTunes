@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import okhttp3.OkHttpClient
@@ -47,7 +48,13 @@ class NttApp : Application() {
 
     val live: LiveClient by lazy { LiveClient(http.newBuilder().readTimeout(0, TimeUnit.SECONDS).pingInterval(30, TimeUnit.SECONDS).build()) }
 
-    val downloads: app.notracktunes.data.Downloads by lazy { app.notracktunes.data.Downloads(this, http, scope) }
+    val downloads: app.notracktunes.data.Downloads by lazy { app.notracktunes.data.Downloads(this, http) }
+
+    /** For background workers: wait until the saved settings are loaded. */
+    suspend fun awaitApi(): Api? {
+        kotlinx.coroutines.withTimeoutOrNull(5000) { settings.first { it != null } }
+        return api()
+    }
 
     fun api(): Api? = settings.value?.let { s -> Api.parseBase(s.baseUrl)?.let { Api(it, http) } }
 

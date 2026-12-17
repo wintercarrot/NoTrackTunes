@@ -48,5 +48,6 @@ dependencies {
     implementation(libs.serialization.json)
     implementation(libs.coroutines.android)
     implementation(libs.datastore)
+    implementation(libs.work)
     testImplementation(libs.junit)
 }

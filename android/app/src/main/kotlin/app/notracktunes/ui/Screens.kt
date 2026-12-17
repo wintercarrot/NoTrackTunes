@@ -154,7 +154,7 @@ fun MainScreen(vm: MainViewModel, player: PlayerConnection, settings: ServerSett
     var tab by rememberSaveable { mutableStateOf(Tab.Library) }
     var fullPlayer by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(settings) { vm.refreshAll() }
-    LaunchedEffect(Unit) { vm.downloads.prune() }
+    LaunchedEffect(Unit) { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { vm.downloads.prune() } }
     LaunchedEffect(player.controller) { if (player.controller != null) vm.restoreQueue(player) }
     LaunchedEffect(player.isPlaying) { while (player.isPlaying) { player.refresh(); delay(500) } }
     // Notice quickly when the server goes away or comes back (and refresh when returning to the app).
@@ -338,6 +338,14 @@ fun PlaylistsTab(vm: MainViewModel, player: PlayerConnection) {
         TrackList(tracks, player, header = {
             Column {
                 BackTitle(d?.name ?: "Playlist") { open = null }
+                if (!vm.localOnly) {
+                    val pinned by vm.downloads.pinned.collectAsState()
+                    Row(Modifier.fillMaxWidth().clickable { vm.downloads.setPinned(id, id !in pinned) }.padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text("Keep downloaded on this phone", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        androidx.compose.material3.Switch(checked = id in pinned, onCheckedChange = { vm.downloads.setPinned(id, it) })
+                    }
+                }
                 if (tracks.isNotEmpty()) PlayAllRow({ vm.play(player, tracks, 0) }, { vm.shuffle(player, tracks) },
                     if (vm.localOnly) null else ({ vm.download(tracks) }))
             }
@@ -596,7 +604,7 @@ fun MoreTab(vm: MainViewModel, settings: ServerSettings) {
                 "so other apps can use them too. Download single albums or playlists with ⬇.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             OutlinedButton(onClick = { vm.downloadAll() }, Modifier.fillMaxWidth()) { Text("Download whole library") }
-            if (downloaded.isNotEmpty()) TextButton(onClick = { vm.downloads.removeAll() }) { Text("Remove downloaded songs from this phone") }
+            if (downloaded.isNotEmpty()) TextButton(onClick = { vm.removeDownloads() }) { Text("Remove downloaded songs from this phone") }
             TextButton(onClick = { vm.disconnect() }) { Text("Disconnect from this server") }
         }
         return

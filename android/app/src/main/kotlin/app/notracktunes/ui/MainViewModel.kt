@@ -104,10 +104,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (ok && wasOffline) refreshAll()
     }
 
-    fun download(list: List<Track>) { api()?.let { app.downloads.download(it, list) } }
+    fun download(list: List<Track>) = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { app.downloads.download(list) }
+    fun removeDownloads() = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { app.downloads.removeAll() }
     fun downloadAll() = viewModelScope.launch {
         val a = api() ?: return@launch
-        try { app.downloads.download(a, a.allTracks()) } catch (e: ApiException) { error = e.message }
+        try { app.downloads.download(a.allTracks()) } catch (e: ApiException) { error = e.message }
     }
 
     fun openPlaylist(id: Int) = launchSafe { detail = api()?.playlist(id) }
