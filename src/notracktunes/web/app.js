@@ -73,6 +73,7 @@ async function show(view, arg = null) {
   if (view === "taghistory") return showTagHistory();
   if (view === "smart") return showSmart(arg);
   if (view === "linked") return showLinked(arg);
+  if (view === "search") return showSearch(arg);
   if (view === "smartedit") return editSmart(arg);
   const q = $("#search").value.trim();
 
@@ -967,6 +968,29 @@ $("#new-playlist").addEventListener("click", async () => {
   if (name?.trim()) { const p = await api("/playlists", { method: "POST", body: { name } }); await loadPlaylists(); show("playlist", p.id); }
 });
 
+async function showSearch(q) {
+  const r = await api(`/search?q=${encodeURIComponent(q)}`);
+  if ($("#search").value.trim() !== q) return;  // typed on meanwhile
+  $("#view-title").textContent = `Results for “${q}”`;
+  const go = (view, arg) => { $("#search").value = ""; show(view, arg); };
+  const sec = (title, items) => items.length ? [el("h4", { class: "search-h" }, title), el("div", { class: "grid" }, ...items)] : [];
+  const tile = (label, sub, onclick, cover) => el("button", { class: "tile", onclick }, ...(cover ? [coverImg(cover)] : []), label, el("small", {}, sub ?? ""));
+  const parts = [
+    ...sec("Artists", r.artists.map((a) => tile(a.name, `${a.tracks} songs`, () => go("tracks", { artist: a.name })))),
+    ...sec("Albums", r.albums.map((a) => tile(a.album, [a.artist, a.year].filter(Boolean).join(" · "), () => go("tracks", { album: a.album }),
+      `/api/albums/cover?album=${encodeURIComponent(a.album)}${a.artist ? `&artist=${encodeURIComponent(a.artist)}` : ""}`))),
+    ...sec("Genres", r.genres.map((g) => tile(g.name, `${g.tracks} songs`, () => go("tracks", { genre: g.name })))),
+    ...sec("Playlists", [...r.playlists.map((p) => tile(p.name, `${p.tracks} songs`, () => go("playlist", p.id))),
+                         ...r.smart.map((p) => tile(`✨ ${p.name}`, "smart playlist", () => go("smart", p.id)))]),
+  ];
+  const content = $("#content");
+  if (!parts.length && !r.tracks.length) return content.replaceChildren(el("p", { class: "empty" }, "Nothing found."));
+  renderTracks(r.tracks);
+  const songs = content.firstChild;
+  content.replaceChildren(...parts, ...(r.tracks.length ? [el("h4", { class: "search-h" },
+    `Songs${r.track_count > r.tracks.length ? ` (top ${r.tracks.length} of ${r.track_count})` : ""}`), songs] : []));
+}
+
 // ---------- linked devices: browse / stream / copy from your other NoTrackTunes ----------
 async function loadLinked() {
   const d = await api("/links").catch(() => ({ devices: [] }));
@@ -1327,7 +1351,16 @@ $("#nav-settings").addEventListener("click", () => { $("#search").value = ""; sh
 document.querySelectorAll("#sidebar nav button[data-view]").forEach((b) =>
   b.addEventListener("click", () => { $("#search").value = ""; show(b.dataset.view); }));
 let searchTimer;
-$("#search").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => show(state.view === "queue" || state.view === "playlist" ? "tracks" : state.view, state.view === "tracks" ? state.viewArg : null), 200); });
+// One search for everything: typing anywhere shows artists, albums, genres, playlists and songs together.
+let lastView = { view: "tracks", arg: null };
+$("#search").addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    const q = $("#search").value.trim();
+    if (q) { if (state.view !== "search") lastView = { view: state.view, arg: state.viewArg }; show("search", q); }
+    else if (state.view === "search") show(lastView.view, lastView.arg);
+  }, 180);
+});
 $("#scan").addEventListener("click", async (e) => {
   e.target.disabled = true; e.target.textContent = "Scanning…";
   try {

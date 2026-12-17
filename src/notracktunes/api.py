@@ -423,6 +423,11 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
                 "disc_no, track_no, title COLLATE NOCASE LIMIT ? OFFSET ?")
         return [dict(r) for r in db.execute(sql, (*params, limit, offset))]
 
+    @app.get("/api/search", dependencies=auth)
+    def smart_search(q: str, tracks: int = 50):
+        from .search import search
+        return search(db, q[:200], TRACK_COLUMNS, track_limit=max(1, min(tracks, 500)))
+
     @app.get("/api/artists", dependencies=auth)
     def artists():
         return [r["artist"] for r in db.execute(
