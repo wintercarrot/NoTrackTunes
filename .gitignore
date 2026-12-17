@@ -17,3 +17,4 @@ android/app/build/
 *.jks
 keystore.properties
 REMINDERS.md
+INSTALLED.md
