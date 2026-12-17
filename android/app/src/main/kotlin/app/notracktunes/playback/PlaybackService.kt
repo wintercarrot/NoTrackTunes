@@ -16,6 +16,7 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import app.notracktunes.data.LiveCommand
 import app.notracktunes.data.LocalLibrary
 import android.os.Build
+import kotlin.math.roundToInt
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
@@ -102,7 +103,10 @@ class PlaybackService : MediaSessionService() {
             "next" -> p.seekToNextMediaItem()
             "prev" -> p.seekToPrevious()
             "seek" -> p.seekTo(((c.position ?: 0.0) * 1000).toLong())
-            "volume" -> p.volume = (c.volume ?: 1.0).toFloat()
+            "volume" -> {  // the phone's media volume, same as its hardware buttons
+                val max = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
+                audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, ((c.volume ?: 1.0) * max).roundToInt(), 0)
+            }
             "load" -> scope.launch {
                 // "Continue here": load the shared server queue at the given track and position.
                 val api = app.api() ?: return@launch
@@ -116,6 +120,9 @@ class PlaybackService : MediaSessionService() {
         reportLive(p, force = true)
     }
 
+    private val audio by lazy { getSystemService(android.media.AudioManager::class.java) }
+    private fun systemVolume(): Double = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC).toDouble() /
+        audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
     private var lastLive = 0L
     private fun reportLive(p: Player, force: Boolean) {
         val now = System.currentTimeMillis()
@@ -125,7 +132,7 @@ class PlaybackService : MediaSessionService() {
         app.live.reportState(
             currentTrackId(p), md.title?.toString(), md.artist?.toString(), md.albumTitle?.toString(),
             p.currentPosition.coerceAtLeast(0) / 1000.0, p.duration.takeIf { it > 0 }?.div(1000.0) ?: 0.0,
-            !p.isPlaying, p.volume.toDouble(), p.currentMediaItemIndex,
+            !p.isPlaying, systemVolume(), p.currentMediaItemIndex,
         )
     }
 

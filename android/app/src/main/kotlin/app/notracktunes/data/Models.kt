@@ -78,3 +78,9 @@ internal data class ListenIn(
 
 @Serializable
 internal data class ErrorBody(val detail: kotlinx.serialization.json.JsonElement? = null)
+
+@Serializable
+internal data class NameIn(val name: String)
+
+@Serializable
+internal data class TrackIdsIn(@SerialName("track_ids") val trackIds: List<Int>)

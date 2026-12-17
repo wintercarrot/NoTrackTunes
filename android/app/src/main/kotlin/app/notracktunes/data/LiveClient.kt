@@ -23,7 +23,7 @@ import okhttp3.WebSocketListener
 data class LiveState(
     val trackId: Int? = null,
     val title: String? = null, val artist: String? = null, val position: Double = 0.0,
-    val duration: Double = 0.0, val paused: Boolean = true, val updated: Double = 0.0,
+    val duration: Double = 0.0, val paused: Boolean = true, val updated: Double = 0.0, val volume: Double? = null,
 )
 
 data class LivePlayer(val id: String, val name: String, val kind: String, val state: LiveState) {
@@ -101,7 +101,8 @@ class LiveClient(private val http: OkHttpClient) {
                     val s = p["state"]?.jsonObject ?: JsonObject(emptyMap())
                     LivePlayer(str("id", p) ?: "", str("name", p) ?: "?", str("kind", p) ?: "browser",
                         LiveState(runCatching { s["track_id"]?.jsonPrimitive?.intOrNull }.getOrNull(), str("title", s), str("artist", s), num("position", s) ?: 0.0, num("duration", s) ?: 0.0,
-                            runCatching { s["paused"]?.jsonPrimitive?.booleanOrNull }.getOrNull() ?: true, num("updated", s) ?: 0.0))
+                            runCatching { s["paused"]?.jsonPrimitive?.booleanOrNull }.getOrNull() ?: true, num("updated", s) ?: 0.0,
+                            num("volume", s)))
                 }
             }.getOrDefault(emptyList())
             "command" -> {
@@ -128,10 +129,11 @@ class LiveClient(private val http: OkHttpClient) {
         ws?.send(st.toString())
     }
 
-    fun command(target: String, action: String, position: Double? = null) {
+    fun command(target: String, action: String, position: Double? = null, volume: Double? = null) {
         ws?.send(buildJsonObject {
             put("type", "command"); put("target", target); put("action", action)
             position?.let { put("position", it) }
+            volume?.let { put("volume", it.coerceIn(0.0, 1.0)) }
         }.toString())
     }
 

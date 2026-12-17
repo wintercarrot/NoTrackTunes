@@ -70,11 +70,13 @@ class Api(val base: HttpUrl, private val http: OkHttpClient) {
     suspend fun status(): Status = call("GET", "api/status")
     suspend fun stats(): Stats = call("GET", "api/library/stats")
     suspend fun features(): Map<String, Boolean> = call("GET", "api/features")
-    suspend fun tracks(q: String? = null, album: String? = null, artist: String? = null, limit: Int = 2000, offset: Int = 0): List<Track> =
+    suspend fun tracks(q: String? = null, album: String? = null, artist: String? = null, limit: Int = 2000, offset: Int = 0,
+                       genre: String? = null): List<Track> =
         call("GET", "api/tracks", query = buildMap {
             if (!q.isNullOrBlank()) put("q", q)
             if (album != null) put("album", album)
             if (artist != null) put("artist", artist)
+            if (genre != null) put("genre", genre)
             put("limit", limit.toString())
             if (offset > 0) put("offset", offset.toString())
         })
@@ -89,6 +91,17 @@ class Api(val base: HttpUrl, private val http: OkHttpClient) {
     }
     suspend fun albums(): List<Album> = call("GET", "api/albums")
     suspend fun playlists(): List<Playlist> = call("GET", "api/playlists")
+    suspend fun artists(): List<String> = call("GET", "api/artists")
+    suspend fun genres(): List<String> = call("GET", "api/genres")
+    suspend fun createPlaylist(name: String): PlaylistDetail =
+        call("POST", "api/playlists", json.encodeToString(NameIn.serializer(), NameIn(name)))
+    suspend fun renamePlaylist(id: Int, name: String): PlaylistDetail =
+        call("PATCH", "api/playlists/$id", json.encodeToString(NameIn.serializer(), NameIn(name)))
+    suspend fun deletePlaylist(id: Int): Unit = call("DELETE", "api/playlists/$id")
+    suspend fun setPlaylistTracks(id: Int, ids: List<Int>): PlaylistDetail =
+        call("PUT", "api/playlists/$id/tracks", json.encodeToString(TrackIdsIn.serializer(), TrackIdsIn(ids)))
+    suspend fun addToPlaylist(id: Int, ids: List<Int>): PlaylistDetail =
+        call("POST", "api/playlists/$id/tracks", json.encodeToString(TrackIdsIn.serializer(), TrackIdsIn(ids)))
     suspend fun playlist(id: Int): PlaylistDetail = call("GET", "api/playlists/$id")
     suspend fun queue(): Queue = call("GET", "api/queue")
     suspend fun setQueue(ids: List<Int>, current: Int): Queue =

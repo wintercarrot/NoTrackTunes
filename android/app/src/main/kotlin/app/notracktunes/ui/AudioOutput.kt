@@ -15,6 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import kotlin.math.roundToInt
 
 /** Where the phone's audio currently goes: "Phone speaker", or the Bluetooth/wired device name. */
 @Composable
@@ -52,4 +53,30 @@ private fun currentOutput(am: AudioManager): String {
 fun openOutputSwitcher(context: Context) {
     if (Build.VERSION.SDK_INT >= 34 && runCatching { MediaRouter2.getInstance(context).showSystemOutputSwitcher() }.getOrDefault(false)) return
     runCatching { context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+}
+
+/** The phone's media volume (same as the hardware buttons), as 0..1, kept in sync with button presses. */
+class SystemVolume(private val am: AudioManager) {
+    private val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+    var value by mutableStateOf(read()); private set
+    fun read() = am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max
+    fun refresh() { value = read() }
+    fun set(v: Float) {
+        am.setStreamVolume(AudioManager.STREAM_MUSIC, (v.coerceIn(0f, 1f) * max).roundToInt(), 0)
+        value = read()
+    }
+}
+
+@Composable
+fun rememberSystemVolume(): SystemVolume {
+    val context = LocalContext.current
+    val vol = remember { SystemVolume(context.getSystemService(Context.AUDIO_SERVICE) as AudioManager) }
+    DisposableEffect(vol) {
+        val observer = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) = vol.refresh()
+        }
+        context.contentResolver.registerContentObserver(Settings.System.CONTENT_URI, true, observer)
+        onDispose { context.contentResolver.unregisterContentObserver(observer) }
+    }
+    return vol
 }

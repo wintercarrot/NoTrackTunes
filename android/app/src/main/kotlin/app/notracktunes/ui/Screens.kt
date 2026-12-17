@@ -14,6 +14,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.runtime.DisposableEffect
@@ -167,6 +169,8 @@ fun MainScreen(vm: MainViewModel, player: PlayerConnection, settings: ServerSett
     }
     var showDevices by remember { mutableStateOf(false) }
     if (showDevices) DevicesDialog(vm, player) { showDevices = false }
+    val ctx = LocalContext.current
+    LaunchedEffect(vm.message) { vm.message?.let { android.widget.Toast.makeText(ctx, it, android.widget.Toast.LENGTH_SHORT).show(); vm.message = null } }
     val progress by vm.downloads.progress.collectAsState()
 
     if (fullPlayer) {
@@ -190,7 +194,7 @@ fun MainScreen(vm: MainViewModel, player: PlayerConnection, settings: ServerSett
                 Tab.Library -> LibraryTab(vm, player)
                 Tab.Albums -> AlbumsTab(vm, player)
                 Tab.Playlists -> PlaylistsTab(vm, player)
-                Tab.Queue -> QueueTab(player)
+                Tab.Queue -> QueueTab(vm, player)
                 Tab.More -> MoreTab(vm, settings, player)
             }
             Column {
@@ -225,174 +229,6 @@ private fun ErrorBanner(msg: String, onDismiss: () -> Unit) {
 }
 
 // ---------------------------------------------------------------- lists
-
-@Composable
-fun TrackRow(t: Track, playing: Boolean, downloaded: Boolean = false, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(t.title ?: "Unknown", maxLines = 1, overflow = TextOverflow.Ellipsis,
-                color = if (playing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                fontWeight = if (playing) FontWeight.SemiBold else FontWeight.Normal)
-            Text(listOfNotNull(t.artist, t.album).joinToString(" — "), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        if (downloaded) Text("✓ ", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-        Text(fmtSec(t.duration), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-@Composable
-private fun TrackList(tracks: List<Track>, player: PlayerConnection, header: @Composable () -> Unit = {}, onPlay: (Int) -> Unit) {
-    val downloaded by (LocalContext.current.applicationContext as app.notracktunes.NttApp).downloads.ids.collectAsState()
-    LazyColumn(Modifier.fillMaxSize()) {
-        item { header() }
-        if (tracks.isEmpty()) item { Text("Nothing here.", Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        itemsIndexed(tracks, key = { i, t -> "${t.id}-$i" }) { i, t -> TrackRow(t, t.mediaId == player.currentId, t.id in downloaded) { onPlay(i) } }
-    }
-}
-
-@Composable
-private fun PlayAllRow(onPlay: () -> Unit, onShuffle: () -> Unit, onDownload: (() -> Unit)? = null) {
-    Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(onClick = onPlay) { Icon(Icons.Filled.PlayArrow, null); Spacer(Modifier.width(4.dp)); Text("Play all") }
-        OutlinedButton(onClick = onShuffle) { Icon(Icons.Filled.Shuffle, null); Spacer(Modifier.width(4.dp)); Text("Shuffle") }
-        if (onDownload != null) IconButton(onClick = onDownload) { Icon(Icons.Filled.Download, "Download to this phone") }
-    }
-}
-
-@Composable
-private fun MusicPermission(vm: MainViewModel) {
-    val context = LocalContext.current
-    val perm = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
-    var granted by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED) }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> granted = ok; if (ok) vm.refreshAll() }
-    LaunchedEffect(Unit) { if (!granted) launcher.launch(perm) }
-    if (!granted) Column(Modifier.padding(16.dp)) {
-        Text("To play the music on this phone, NoTrackTunes needs access to your audio files. They are only read, never uploaded.")
-        Spacer(Modifier.height(8.dp))
-        Button(onClick = { launcher.launch(perm) }) { Text("Allow access to music") }
-    }
-}
-
-@Composable
-fun LibraryTab(vm: MainViewModel, player: PlayerConnection) {
-    TrackList(vm.tracks, player, header = {
-        Column {
-            if (vm.localOnly) MusicPermission(vm)
-            OutlinedTextField(vm.query, { vm.search(it) }, leadingIcon = { Icon(Icons.Filled.Search, null) },
-                placeholder = { Text("Search title, artist, album…") }, singleLine = true,
-                modifier = Modifier.fillMaxWidth().padding(16.dp, 12.dp, 16.dp, 4.dp))
-            vm.stats?.let {
-                Text("${it.tracks} tracks · ${it.artists} artists · ${it.albums} albums",
-                    Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
-            }
-            if (vm.loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 4.dp))
-            if (vm.tracks.isNotEmpty()) PlayAllRow({ vm.play(player, vm.tracks, 0) }, { vm.shuffle(player, vm.tracks) })
-        }
-    }) { i -> vm.play(player, vm.tracks, i) }
-}
-
-@Composable
-fun AlbumsTab(vm: MainViewModel, player: PlayerConnection) {
-    var open by rememberSaveable { mutableStateOf<String?>(null) }
-    val album = open
-    if (album != null) {
-        BackHandler { open = null }
-        LaunchedEffect(album) { vm.openAlbum(album) }
-        TrackList(vm.albumTracks, player, header = {
-            Column {
-                BackTitle(album) { open = null }
-                PlayAllRow({ vm.play(player, vm.albumTracks, 0) }, { vm.shuffle(player, vm.albumTracks) },
-                    if (vm.localOnly) null else ({ vm.download(vm.albumTracks) }))
-            }
-        }) { i -> vm.play(player, vm.albumTracks, i) }
-        return
-    }
-    LazyColumn(Modifier.fillMaxSize()) {
-        items(vm.albums, key = { "${it.album}-${it.artist}" }) { a ->
-            Row(Modifier.fillMaxWidth().clickable { open = a.album }.padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Cover(vm.albumCoverUrl(a.album, a.artist), Modifier.size(56.dp))
-                Spacer(Modifier.width(12.dp))
-                Column {
-                    Text(a.album, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(listOfNotNull(a.artist, a.year?.toString(), "${a.tracks} tracks").joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            HorizontalDivider()
-        }
-    }
-}
-
-@Composable
-fun PlaylistsTab(vm: MainViewModel, player: PlayerConnection) {
-    var open by rememberSaveable { mutableStateOf<Int?>(null) }
-    val id = open
-    if (id != null) {
-        BackHandler { open = null }
-        LaunchedEffect(id) { vm.openPlaylist(id) }
-        val d = vm.detail?.takeIf { it.id == id }
-        val tracks = d?.tracks ?: emptyList()
-        TrackList(tracks, player, header = {
-            Column {
-                BackTitle(d?.name ?: "Playlist") { open = null }
-                if (!vm.localOnly) {
-                    val pinned by vm.downloads.pinned.collectAsState()
-                    Row(Modifier.fillMaxWidth().clickable { vm.downloads.setPinned(id, id !in pinned) }.padding(horizontal = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Text("Keep downloaded on this phone", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                        androidx.compose.material3.Switch(checked = id in pinned, onCheckedChange = { vm.downloads.setPinned(id, it) })
-                    }
-                }
-                if (tracks.isNotEmpty()) PlayAllRow({ vm.play(player, tracks, 0) }, { vm.shuffle(player, tracks) },
-                    if (vm.localOnly) null else ({ vm.download(tracks) }))
-            }
-        }) { i -> vm.play(player, tracks, i) }
-        return
-    }
-    LazyColumn(Modifier.fillMaxSize()) {
-        if (vm.playlists.isEmpty()) item {
-            Text(if (vm.localOnly) "Playlists live on your NoTrackTunes server. Connect one in the More tab."
-                 else "No playlists yet. Create them in the More tab (web UI).", Modifier.padding(24.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        items(vm.playlists, key = { it.id }) { p ->
-            Column(Modifier.fillMaxWidth().clickable { open = p.id }.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                Text(p.name); Text("${p.tracks} tracks", style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            HorizontalDivider()
-        }
-    }
-}
-
-@Composable
-fun QueueTab(player: PlayerConnection) {
-    val c = player.controller
-    val items = remember(player.count, player.currentId) {
-        (0 until (c?.mediaItemCount ?: 0)).map { c!!.getMediaItemAt(it) }
-    }
-    LazyColumn(Modifier.fillMaxSize()) {
-        item { Text("Up next", Modifier.padding(16.dp), style = MaterialTheme.typography.titleMedium) }
-        if (items.isEmpty()) item { Text("The queue is empty.", Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        itemsIndexed(items) { i, m ->
-            val current = i == player.index
-            Column(Modifier.fillMaxWidth().clickable { c?.seekTo(i, 0); c?.play() }.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                Text(m.mediaMetadata.title?.toString() ?: "?", color = if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
-                Text(m.mediaMetadata.artist?.toString() ?: "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun BackTitle(title: String, onBack: () -> Unit) {
-    TopAppBar(title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } })
-}
 
 // ---------------------------------------------------------------- player
 
@@ -489,6 +325,13 @@ fun PlayerScreen(player: PlayerConnection, vm: MainViewModel, onClose: () -> Uni
             }
             IconButton(onClick = { c?.seekToNextMediaItem() }) { Icon(Icons.Filled.SkipNext, "Next", Modifier.size(36.dp)) }
         }
+        Spacer(Modifier.height(16.dp))
+        val volume = rememberSystemVolume()
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.AutoMirrored.Filled.VolumeDown, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Slider(value = volume.value, onValueChange = { volume.set(it) }, modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
+            Icon(Icons.AutoMirrored.Filled.VolumeUp, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         Spacer(Modifier.weight(1.5f))
     }
 }
@@ -555,6 +398,26 @@ private fun DeviceRow(vm: MainViewModel, player: PlayerConnection, p: LivePlayer
             if (me != null && player.isPlaying) TextButton(onClick = { vm.transfer(me, p.id); vm.target = p.id }) { Text("Play there") }
             else if (me != null && !st.paused && !p.isSpeakers) TextButton(onClick = { vm.transfer(p.id, me); vm.target = null }) { Text("Play here") }
         }
+        RemoteVolume(vm, p)
+    }
+}
+
+/** Volume of another device; follows its reports, but keeps the dragged value while you're sliding. */
+@Composable
+fun RemoteVolume(vm: MainViewModel, p: LivePlayer) {
+    val reported = p.state.volume ?: return
+    var drag by remember(p.id) { mutableStateOf<Float?>(null) }
+    var lastSent by remember(p.id) { mutableStateOf(0L) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.AutoMirrored.Filled.VolumeDown, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Slider(value = drag ?: reported.toFloat(), modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
+            onValueChange = { v ->
+                drag = v
+                val now = System.currentTimeMillis()
+                if (now - lastSent > 150) { lastSent = now; vm.remoteVolume(p.id, v) }  // don't flood the hub
+            },
+            onValueChangeFinished = { drag?.let { vm.remoteVolume(p.id, it) }; drag = null })
+        Icon(Icons.AutoMirrored.Filled.VolumeUp, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

@@ -34,6 +34,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var playlists by mutableStateOf<List<Playlist>>(emptyList()); private set
     var detail by mutableStateOf<PlaylistDetail?>(null); private set
     var albumTracks by mutableStateOf<List<Track>>(emptyList()); private set
+    var artists by mutableStateOf<List<String>>(emptyList()); private set
+    var genres by mutableStateOf<List<String>>(emptyList()); private set
+    /** Tracks of the artist/genre being browsed. */
+    var browseTracks by mutableStateOf<List<Track>>(emptyList()); private set
+    var message by mutableStateOf<String?>(null)
     var serverQueue by mutableStateOf<Queue?>(null); private set
     var stats by mutableStateOf<Stats?>(null); private set
     var query by mutableStateOf(""); private set
@@ -62,6 +67,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             tracks = LocalLibrary.search(localTracks, query)
             albums = LocalLibrary.albums(localTracks)
             playlists = emptyList()
+            artists = localTracks.mapNotNull { it.artist }.distinct().sortedBy { it.lowercase() }
+            genres = emptyList()
             stats = Stats(localTracks.size, localTracks.mapNotNull { it.artist }.distinct().size, albums.size)
             return@launchSafe
         }
@@ -81,6 +88,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         tracks = a.tracks(query)
         albums = a.albums()
         playlists = a.playlists()
+        artists = a.artists()
+        genres = a.genres()
         serverQueue = a.queue()
     }
 
@@ -109,6 +118,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun downloadAll() = viewModelScope.launch {
         val a = api() ?: return@launch
         try { app.downloads.download(a.allTracks()) } catch (e: ApiException) { error = e.message }
+    }
+
+    fun openArtist(name: String) = launchSafe {
+        browseTracks = if (localOnly) localTracks.filter { it.artist == name } else api()?.tracks(artist = name) ?: emptyList()
+    }
+    fun openGenre(name: String) = launchSafe { browseTracks = api()?.tracks(genre = name) ?: emptyList() }
+
+    // ---- playlist editing ----
+    private fun edit(done: String? = null, block: suspend (Api) -> Unit) = launchSafe {
+        val a = api() ?: return@launchSafe
+        block(a)
+        playlists = a.playlists()
+        done?.let { message = it }
+    }
+    fun createPlaylist(name: String, add: List<Track> = emptyList()) = edit("Created “$name”") { a ->
+        val p = a.createPlaylist(name)
+        if (add.isNotEmpty()) a.addToPlaylist(p.id, add.map { it.id })
+    }
+    fun renamePlaylist(id: Int, name: String) = edit { a -> detail = a.renamePlaylist(id, name) }
+    fun deletePlaylist(id: Int) = edit("Playlist deleted") { a -> a.deletePlaylist(id); if (detail?.id == id) detail = null }
+    fun addToPlaylist(id: Int, add: List<Track>) = edit("Added to “${playlists.firstOrNull { it.id == id }?.name ?: "playlist"}”") { a ->
+        val d = a.addToPlaylist(id, add.map { it.id })
+        if (detail?.id == id) detail = d
+    }
+    fun savePlaylist(id: Int, tracks: List<Track>) = edit { a -> detail = a.setPlaylistTracks(id, tracks.map { it.id }) }
+
+    // ---- queue editing (kept in sync with the server so other devices and "transfer" agree) ----
+    fun playNext(player: PlayerConnection, t: Track) {
+        val c = player.controller ?: return
+        if (c.mediaItemCount == 0) return play(player, listOf(t), 0)
+        c.addMediaItem(c.currentMediaItemIndex + 1, t.toMediaItem()); pushQueue(player); message = "Plays next"
+    }
+    fun addToQueue(player: PlayerConnection, tracks: List<Track>) {
+        val c = player.controller ?: return
+        if (c.mediaItemCount == 0) return play(player, tracks, 0)
+        c.addMediaItems(tracks.map { it.toMediaItem() }); pushQueue(player); message = "Added to queue"
+    }
+    fun moveInQueue(player: PlayerConnection, from: Int, to: Int) {
+        val c = player.controller ?: return
+        if (to !in 0 until c.mediaItemCount) return
+        c.moveMediaItem(from, to); pushQueue(player)
+    }
+    fun removeFromQueue(player: PlayerConnection, index: Int) { player.controller?.removeMediaItem(index); pushQueue(player) }
+    fun clearQueue(player: PlayerConnection) { player.controller?.clearMediaItems(); pushQueue(player) }
+
+    fun pushQueue(player: PlayerConnection) {
+        if (localOnly) return
+        val c = player.controller ?: return
+        val ids = (0 until c.mediaItemCount).mapNotNull { c.getMediaItemAt(it).mediaId.toIntOrNull() }
+        if (ids.size != c.mediaItemCount) return  // mixed with phone files: keep the server queue as is
+        val cur = c.currentMediaItemIndex.coerceAtLeast(0)
+        viewModelScope.launch { try { serverQueue = api()?.setQueue(ids, cur) } catch (_: ApiException) {} }
     }
 
     fun openPlaylist(id: Int) = launchSafe { detail = api()?.playlist(id) }
@@ -178,5 +239,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val livePlayers get() = app.live.players
     val liveMe get() = app.live.me
     fun remote(target: String, action: String) = app.live.command(target, action)
+    fun remoteVolume(target: String, volume: Float) = app.live.command(target, "volume", volume = volume.toDouble())
     fun transfer(source: String, target: String) = app.live.transfer(source, target)
 }
