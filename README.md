@@ -292,6 +292,24 @@ Done: everything above. Next ideas (not started):
   web/desktop player (Web Audio).
 - **iPhone app:** postponed (needs Xcode and an Apple ID).
 
+### Auxiliary ideas (maybe later)
+
+- **Sleep timer & alarm:** stop after X minutes or at the end of the song; wake up to a playlist.
+- **Android home-screen widget:** recent playlists, covers and controls.
+- **Ratings & favourites:** ❤️ or 1–5 stars, usable in smart playlists, synced between devices.
+- **Offline radio/mixes:** "more like this" from your own library (genre, artist, year, played-together), no internet.
+- **Podcasts & audiobooks:** opt-in RSS podcasts; audiobooks with remembered position, chapters, speed.
+- **Watch folders:** new files appear immediately, no manual rescan.
+- **Bulk editing:** fix artist/genre per album, add covers in bulk (folder image or opt-in Cover Art Archive), rename files from tags with preview + undo.
+- **Library health:** broken files, missing covers, inconsistent artist spellings, low-bitrate copies, one-click fixes.
+- **Transcoding for the phone:** download as smaller Opus/AAC to save space; originals stay lossless.
+- **More playback targets:** Chromecast/Google Cast, DLNA/UPnP and AirPlay speakers in the device picker.
+- **Guest/party mode:** friends scan a QR code and may only add songs to the queue; the link expires.
+- **Multiple users per server:** separate history, stats and playlists per family member.
+- **Automatic encrypted backups:** on a schedule, e.g. weekly to a USB drive.
+- **Update notice:** opt-in, off by default; only asks GitHub/F-Droid.
+- **Accessibility & languages:** screen-reader labels, larger text, translations (German first).
+
 ## License
 
 [AGPL-3.0-only](LICENSE)
