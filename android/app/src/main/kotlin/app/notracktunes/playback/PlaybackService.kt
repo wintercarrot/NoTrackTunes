@@ -19,8 +19,13 @@ import android.os.Build
 import kotlin.math.roundToInt
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.MediaLibraryService.LibraryParams
+import androidx.media3.session.MediaLibraryService.MediaLibrarySession
 import androidx.media3.session.MediaSession
-import androidx.media3.session.MediaSessionService
+import com.google.common.collect.ImmutableList
+import com.google.common.util.concurrent.SettableFuture
 import app.notracktunes.MainActivity
 import app.notracktunes.ui.toMediaItem
 import app.notracktunes.NttApp
@@ -39,8 +44,9 @@ import kotlinx.coroutines.launch
  * Native playback: background audio, notification, lock screen, headset/Bluetooth buttons.
  * Streams from the NoTrackTunes server with the same authenticated HTTP client as the API.
  */
-class PlaybackService : MediaSessionService() {
-    private var session: MediaSession? = null
+class PlaybackService : MediaLibraryService() {
+    private var session: MediaLibrarySession? = null
+    private val browser by lazy { Browser(app) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var ticker: Job? = null
     private var scrobbling = false
@@ -71,9 +77,8 @@ class PlaybackService : MediaSessionService() {
         val openApp = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        session = MediaSession.Builder(this, player)
+        session = MediaLibrarySession.Builder(this, player, callback)
             .setSessionActivity(openApp)
-            .setCallback(callback)
             // Load artwork through the authenticated client (the default loader wouldn't send the token).
             .setBitmapLoader(CacheBitmapLoader(DataSourceBitmapLoader(
                 MoreExecutors.listeningDecorator(Executors.newSingleThreadExecutor()),
@@ -151,7 +156,17 @@ class PlaybackService : MediaSessionService() {
         return b.build()
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
+
+    /** Run a suspending browse call and hand the result to Media3 as a future. */
+    private fun <T> future(block: suspend () -> LibraryResult<T>): ListenableFuture<LibraryResult<T>> {
+        val f = SettableFuture.create<LibraryResult<T>>()
+        scope.launch {
+            @Suppress("UNCHECKED_CAST")
+            f.set(try { block() } catch (e: Exception) { LibraryResult.ofError<Any>(LibraryResult.RESULT_ERROR_IO) as LibraryResult<T> })
+        }
+        return f
+    }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val p = session?.player
@@ -168,11 +183,11 @@ class PlaybackService : MediaSessionService() {
         super.onDestroy()
     }
 
-    private val callback = object : MediaSession.Callback {
+    private val callback = object : MediaLibrarySession.Callback {
         override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
             // Only our own UI and trusted system components (lock screen, Bluetooth, Android Auto)
             // may control playback; other apps on the device are refused.
-            if (controller.packageName != packageName && !controller.isTrusted) {
+            if (controller.packageName != packageName && !controller.isTrusted && controller.packageName !in CAR_APPS) {
                 return MediaSession.ConnectionResult.reject()
             }
             return super.onConnect(session, controller)
@@ -185,6 +200,49 @@ class PlaybackService : MediaSessionService() {
             val resolved = mediaItems.map { resolve(it) }.filter { it.localConfiguration != null }.toMutableList()
             return Futures.immediateFuture(resolved)
         }
+
+        // A single song picked in the car / system UI: play its whole album or playlist from there.
+        override fun onSetMediaItems(
+            mediaSession: MediaSession, controller: MediaSession.ControllerInfo, mediaItems: MutableList<MediaItem>,
+            startIndex: Int, startPositionMs: Long,
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            val expanded = if (mediaItems.size == 1 && controller.packageName != packageName) browser.expand(mediaItems[0]) else null
+            val (items, index) = expanded ?: (mediaItems.toList() to startIndex)
+            val resolved = items.map { resolve(it) }.filter { it.localConfiguration != null }
+            return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(resolved, index.coerceIn(0, (resolved.size - 1).coerceAtLeast(0)), startPositionMs))
+        }
+
+        override fun onGetLibraryRoot(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, params: LibraryParams?) =
+            Futures.immediateFuture(LibraryResult.ofItem(this@PlaybackService.browser.root(), params))
+
+        override fun onGetChildren(session: MediaLibrarySession, controller: MediaSession.ControllerInfo, parentId: String,
+                                   page: Int, pageSize: Int, params: LibraryParams?) = future {
+            val all = browser.children(parentId)
+            val from = (page.toLong() * pageSize).coerceAtMost(all.size.toLong()).toInt()
+            LibraryResult.ofItemList(ImmutableList.copyOf(all.subList(from, (from + pageSize).coerceAtMost(all.size))), params)
+        }
+
+        override fun onGetItem(session: MediaLibrarySession, controller: MediaSession.ControllerInfo, mediaId: String) =
+            Futures.immediateFuture(LibraryResult.ofItem(MediaItem.Builder().setMediaId(mediaId).build(), null))
+
+        private var lastResults: List<MediaItem> = emptyList()
+        override fun onSearch(session: MediaLibrarySession, controller: MediaSession.ControllerInfo, query: String, params: LibraryParams?) = future {
+            lastResults = browser.search(query)
+            session.notifySearchResultChanged(controller, query, lastResults.size, params)
+            LibraryResult.ofVoid()
+        }
+
+        override fun onGetSearchResult(session: MediaLibrarySession, controller: MediaSession.ControllerInfo, query: String,
+                                       page: Int, pageSize: Int, params: LibraryParams?) = future {
+            if (lastResults.isEmpty()) lastResults = browser.search(query)
+            val from = (page.toLong() * pageSize).coerceAtMost(lastResults.size.toLong()).toInt()
+            LibraryResult.ofItemList(ImmutableList.copyOf(lastResults.subList(from, (from + pageSize).coerceAtMost(lastResults.size))), params)
+        }
+    }
+
+    companion object {
+        /** Android Auto (phone projection). Android Automotive's media center is a system app and is "trusted". */
+        private val CAR_APPS = setOf("com.google.android.projection.gearhead")
     }
 
     private val listener = object : Player.Listener {
