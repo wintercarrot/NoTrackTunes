@@ -4,8 +4,10 @@ A privacy-first, local-first, open-source music player. It works fully offline
 with nothing but a folder of music. Downloading, tagging, recommendations and
 sync are optional subsystems, and **all of them are off by default**.
 
-> Status: early development. Done: core library + playback + web UI, downloads (yt-dlp),
-> tagging (MusicBrainz), recommendations + scrobbling (ListenBrainz), multi-device sync.
+> Status: early development, but feature-complete for daily use: library + playback (web, Android, macOS,
+> Windows, Linux), smart search, playlists + smart playlists, lyrics (local or LRCLIB), downloads (yt-dlp, Soulseek),
+> tagging incl. genres (MusicBrainz), ListenBrainz, sync, remote control/handoff/multi-room, pairing over HTTPS,
+> encrypted backups and linked computers. See [Roadmap](#roadmap) for what's next.
 
 ## Quick start
 
@@ -26,6 +28,7 @@ Your browser opens. On first start it asks for your music folder. Everything els
 **⚙ Settings**, with no command-line flags. Changes apply after a two-second automatic restart.
 
 - `notracktunes serve` starts without opening a browser (for services/Docker).
+- `notracktunes desktop` opens it in its own window instead (see [Desktop apps](#desktop-apps)).
 - Settings are stored in `~/.config/notracktunes/config.toml` on Linux
   (`~/Library/Application Support/notracktunes/config.toml` on macOS), with owner-only
   permissions. Environment variables (`NTT_*`) still override it; such settings show as 🔒 in the app.
@@ -200,7 +203,9 @@ NTT_TLS_CERT=laptop.crt NTT_TLS_KEY=laptop.key uv run notracktunes serve
 
 ## Security
 
-- Listens on `127.0.0.1` by default. It **refuses** to bind to other addresses without an `api_token`. Use a TLS reverse proxy for remote access.
+- Listens on `127.0.0.1` by default. It **refuses** to bind to other addresses without an `api_token` (16+ characters).
+- Built-in HTTPS (`https_port`) with a self-signed certificate whose fingerprint is pinned by the phone and by linked
+  computers via QR/pairing link; each paired device gets its own revocable token (stored hashed).
 - Host-header allowlist (DNS-rebinding protection) and cross-site request blocking, so other websites can't drive your local instance.
 - Strict Content-Security-Policy. The UI never injects tag text as HTML.
 - Audio is served by track ID only, and paths are re-checked against the library roots.
@@ -222,10 +227,13 @@ NTT_TLS_CERT=laptop.crt NTT_TLS_KEY=laptop.key uv run notracktunes serve
 | `NTT_SYNC_DIR`              | `sync_dir`        | `<first library>/.notracktunes` |
 | `NTT_SYNCTHING_URL`         | `syncthing_url`   | `http://127.0.0.1:8384` |
 | `NTT_SYNCTHING_API_KEY`     | `syncthing_api_key` | none (secret)         |
-| `NTT_TLS_CERT` / `NTT_TLS_KEY` | `tls_cert` / `tls_key` | none            |
+| `NTT_TLS_CERT` / `NTT_TLS_KEY` | `tls_cert` / `tls_key` | none (auto-generated when pairing is enabled) |
+| `NTT_HTTPS_PORT` / `NTT_HTTPS_HOST` | `https_port` / `https_host` | off / `0.0.0.0` |
+| `NTT_SLSKD_URL` / `NTT_SLSKD_API_KEY` | `slskd_url` / `slskd_api_key` | none (secret key) |
+| `NTT_SLSKD_DOWNLOADS_DIR`   | `slskd_downloads_dir` | none                |
 | `NTT_SNAPCAST_HOST` / `_PORT` | `snapcast_host` / `snapcast_port` | `127.0.0.1` / `4953` |
 | `NTT_API_TOKEN`             | `api_token`       | none                    |
-| `NTT_FEATURE_<NAME>`        | `[features]`      | all `false`             |
+| `NTT_FEATURE_<NAME>`        | `[features]`      | all `false` (`downloads`, `tagging`, `scrobbling`, `recommendations`, `sync`, `multiroom`, `uploads`, `lyrics_online`) |
 
 ## Architecture
 
@@ -243,8 +251,20 @@ src/notracktunes/
   listenbrainz.py  scrobble queue + recommendations (independent)
   tagging.py    MusicBrainz lookup, previewable + reversible tag writes
   downloads.py  job queue: stage -> validate -> move into library -> index
-  providers/    pluggable download providers (base.py, ytdlp.py)
+  providers/    pluggable download providers (base.py, ytdlp.py, slskd.py)
+  search.py     one search over artists/albums/genres/playlists/songs
+  smart.py      smart-playlist rules -> parameterised SQL
+  lyrics.py     .lrc / embedded lyrics, optional LRCLIB fetch
+  artwork.py    embedded / folder covers
+  pairing.py    self-signed cert, pin, per-device tokens, QR
+  links.py      linked computers: pinned client, stream relay, copy jobs
+  backup.py     encrypted .nttbackup export/restore
+  uploads.py    songs uploaded from the phone
+  desktop.py    `notracktunes desktop` window (pywebview)
   web/          dependency-free web UI (no build step)
+android/        native Android app (Kotlin, Compose, Media3)
+desktop/macos/  native macOS app (Swift, WKWebView)
+packaging/      PyInstaller entry points, Linux .desktop file
 ```
 
 ## Development
@@ -252,6 +272,19 @@ src/notracktunes/
 ```sh
 uv run pytest
 ```
+
+## Roadmap
+
+Done: everything above. Next ideas (not started):
+
+- **Cleaner UI:** a simpler Settings page (basic vs. advanced, rarely used things like tokens, TLS, Snapcast,
+  Syncthing and linked devices tucked away), fewer buttons in plain view, a tidier web sidebar and app "More" tab.
+- **Playlist import from other services:** bring playlists over from Spotify, YouTube Music, Apple Music, Deezer etc.
+  (via their export files / public playlist links, or CSV/M3U/XSPF), match the songs against your library, and
+  optionally queue the missing ones for download. Export to M3U/CSV as well.
+- **Downloads and tools on the phone:** search and start downloads, Soulseek, tag editing (MusicBrainz, genre),
+  duplicates and smart-playlist editing natively in the app instead of only in the web UI.
+- **iPhone app:** postponed (needs Xcode and an Apple ID).
 
 ## License
 
