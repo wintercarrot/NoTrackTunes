@@ -80,6 +80,11 @@ class Database:
             for c in ("rg_track_gain", "rg_album_gain", "rg_track_peak", "rg_album_peak"):
                 self._conn.execute(f"ALTER TABLE tracks ADD COLUMN {c} REAL")
             self._conn.execute("UPDATE tracks SET mtime_ns = 0")  # re-read tags on next scan
+        if "added" not in cols:  # when a song first appeared in the library (for smart playlists)
+            self._conn.execute("ALTER TABLE tracks ADD COLUMN added REAL")
+            self._conn.execute("UPDATE tracks SET added = unixepoch('subsec')")
+        self._conn.execute("CREATE TABLE IF NOT EXISTS smart_playlists ("
+                           "id INTEGER PRIMARY KEY, name TEXT NOT NULL, rules TEXT NOT NULL)")
         if "plays" not in cols:
             self._conn.execute("ALTER TABLE tracks ADD COLUMN plays INTEGER NOT NULL DEFAULT 0")
         # Play history (when each song was played). Local only; used for backups and smart playlists.

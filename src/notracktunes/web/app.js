@@ -70,6 +70,8 @@ async function show(view, arg = null) {
   if (view === "trash") return showTrash();
   if (view === "settings") return showSettings();
   if (view === "taghistory") return showTagHistory();
+  if (view === "smart") return showSmart(arg);
+  if (view === "smartedit") return editSmart(arg);
   const q = $("#search").value.trim();
 
   if (q && ["artists", "albums", "genres"].includes(view)) view = "tracks";
@@ -953,6 +955,123 @@ $("#new-playlist").addEventListener("click", async () => {
   if (name?.trim()) { const p = await api("/playlists", { method: "POST", body: { name } }); await loadPlaylists(); show("playlist", p.id); }
 });
 
+// ---------- smart playlists ----------
+const SMART_FIELDS = {
+  artist: ["Artist", "text"], album: ["Album", "text"], title: ["Title", "text"], genre: ["Genre", "text"],
+  format: ["Format", "text"], year: ["Year", "number"], duration: ["Length (seconds)", "number"], plays: ["Play count", "number"],
+  added_days: ["Added", "age"], played_days: ["Last played", "age"],
+};
+const SMART_OPS = {
+  text: [["is", "is"], ["is_not", "is not"], ["contains", "contains"], ["not_contains", "doesn't contain"]],
+  number: [["eq", "="], ["gte", "at least"], ["lte", "at most"], ["between", "between"]],
+  age: [["within", "in the last … days"], ["older", "more than … days ago"], ["never", "never"]],
+};
+const SMART_SORTS = [["artist", "Artist / album"], ["random", "Random"], ["most_played", "Most played"], ["least_played", "Least played"],
+  ["recently_added", "Recently added"], ["recently_played", "Recently played"], ["title", "Title"], ["year", "Newest first"]];
+
+async function loadSmart() {
+  const list = await api("/smart").catch(() => []);
+  $("#smartlists").replaceChildren(...list.map((p) =>
+    el("button", { "data-view": "smart", "data-arg": String(p.id), onclick: () => show("smart", p.id) }, `✨ ${p.name}`)));
+}
+$("#new-smart").addEventListener("click", () => show("smartedit", null));
+
+async function showSmart(id) {
+  const sp = await api(`/smart/${id}`);
+  $("#view-title").textContent = `✨ ${sp.name}`;
+  $("#actions").append(
+    el("button", { onclick: () => show("smartedit", id) }, "Edit rules"),
+    el("button", { onclick: async () => {
+      const name = prompt("Save the current songs as a normal playlist named", sp.name);
+      if (!name?.trim()) return;
+      const p = await api("/playlists", { method: "POST", body: { name } });
+      await api(`/playlists/${p.id}/tracks`, { method: "PUT", body: { track_ids: sp.tracks.map((t) => t.id) } });
+      loadPlaylists(); show("playlist", p.id);
+    } }, "Save as playlist"),
+    el("button", { onclick: async () => {
+      if (confirm(`Delete smart playlist “${sp.name}”? (Songs are not affected.)`)) {
+        await api(`/smart/${id}`, { method: "DELETE" }); loadSmart(); show("tracks");
+      }
+    } }, "Delete"));
+  renderTracks(sp.tracks);
+}
+
+async function editSmart(id) {
+  const sp = id ? await api(`/smart/${id}`) : { name: "", rules: { match: "all", rules: [{ field: "genre", op: "is", value: "" }], sort: "artist", limit: null } };
+  $("#view-title").textContent = id ? `Edit “${sp.name}”` : "New smart playlist";
+  const rules = sp.rules.rules.map((r) => ({ ...r }));
+  const name = el("input", { type: "text", value: sp.name, placeholder: "Name, e.g. Jazz I haven't heard in a while", maxlength: "200" });
+  const match = el("select", {}, el("option", { value: "all" }, "all of these"), el("option", { value: "any" }, "any of these"));
+  match.value = sp.rules.match;
+  const sort = el("select", {}, ...SMART_SORTS.map(([v, l]) => el("option", { value: v }, l))); sort.value = sp.rules.sort;
+  const limit = el("input", { type: "number", min: "1", max: "5000", placeholder: "no limit", value: sp.rules.limit ?? "" });
+  const rows = el("div", { class: "smart-rules" });
+  const preview = el("div", { class: "hint" });
+  const body = () => ({ match: match.value, rules, sort: sort.value, limit: limit.value ? Number(limit.value) : null });
+  let timer;
+  const refresh = () => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      try {
+        const r = await api("/smart/preview", { method: "POST", body: body() });
+        preview.className = "hint";
+        preview.textContent = `${r.count} songs` + (r.tracks.length ? ": " + r.tracks.slice(0, 5).map((t) => t.title ?? "?").join(", ") + (r.count > 5 ? ", …" : "") : "");
+      } catch (err) { preview.className = "error"; preview.textContent = err.message; }
+    }, 250);
+  };
+  function drawRows() {
+    rows.replaceChildren(...rules.map((r, i) => {
+      const kind = SMART_FIELDS[r.field][1];
+      const field = el("select", {}, ...Object.entries(SMART_FIELDS).map(([v, [l]]) => el("option", { value: v }, l)));
+      field.value = r.field;
+      field.addEventListener("change", () => {
+        r.field = field.value; const k = SMART_FIELDS[r.field][1];
+        if (!SMART_OPS[k].some(([o]) => o === r.op)) r.op = SMART_OPS[k][0][0];
+        r.value = k === "text" ? "" : null; r.value2 = null; drawRows(); refresh();
+      });
+      const op = el("select", {}, ...SMART_OPS[kind].map(([v, l]) => el("option", { value: v }, l)));
+      op.value = r.op;
+      op.addEventListener("change", () => { r.op = op.value; drawRows(); refresh(); });
+      const parts = [field, op];
+      if (r.op !== "never") {
+        const v = el("input", { type: kind === "text" ? "text" : "number", value: r.value ?? "" });
+        v.addEventListener("input", () => { r.value = kind === "text" ? v.value : (v.value === "" ? null : Number(v.value)); refresh(); });
+        parts.push(v);
+      }
+      if (r.op === "between") {
+        const v2 = el("input", { type: "number", value: r.value2 ?? "" });
+        v2.addEventListener("input", () => { r.value2 = v2.value === "" ? null : Number(v2.value); refresh(); });
+        parts.push("and", v2);
+      }
+      parts.push(el("button", { class: "small", title: "Remove rule", onclick: () => { rules.splice(i, 1); drawRows(); refresh(); } }, "✕"));
+      return el("div", { class: "smart-rule" }, ...parts);
+    }));
+  }
+  [match, sort].forEach((x) => x.addEventListener("change", refresh));
+  limit.addEventListener("input", refresh);
+  drawRows(); refresh();
+  const msg = el("div", { class: "error" });
+  $("#content").replaceChildren(el("div", { class: "settings" },
+    el("section", {},
+      el("label", {}, "Name"), name,
+      el("label", {}, "Songs that match ", match),
+      rows,
+      el("button", { class: "small", onclick: () => { rules.push({ field: "artist", op: "is", value: "" }); drawRows(); refresh(); } }, "+ Add rule"),
+      el("label", {}, "Order"), sort,
+      el("label", {}, "At most (songs)"), limit,
+      preview,
+      el("div", {},
+        el("button", { onclick: async () => {
+          if (!name.value.trim()) { msg.textContent = "Give it a name."; return; }
+          try {
+            const saved = await api(id ? `/smart/${id}` : "/smart", { method: id ? "PUT" : "POST", body: { name: name.value.trim(), rules: body() } });
+            await loadSmart(); show("smart", saved.id);
+          } catch (err) { msg.textContent = err.message; }
+        } }, "Save"), " ",
+        el("button", { onclick: () => (id ? show("smart", id) : show("tracks")) }, "Cancel")),
+      msg)));
+}
+
 // ---------- queue & playback ----------
 async function setQueue(ids, current, autoplay = false) {
   const q = await api("/queue", { method: "PUT", body: { track_ids: ids, current } });
@@ -1106,6 +1225,7 @@ async function boot() {
     ? `🌐 External features on: ${external.join(", ")}`
     : "🔒 Offline mode: no external connections";
   await loadPlaylists();
+  loadSmart();
   const stats = await api("/library/stats");
   if (!stats.library_paths.length) {
     try { await api("/settings"); return showSettings("👋 Welcome! Choose your music folder to get started, then click “Save & apply”."); } catch {}

@@ -35,6 +35,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var albums by mutableStateOf<List<Album>>(emptyList()); private set
     var playlists by mutableStateOf<List<Playlist>>(emptyList()); private set
     var detail by mutableStateOf<PlaylistDetail?>(null); private set
+    var smartLists by mutableStateOf<List<app.notracktunes.data.SmartPlaylist>>(emptyList()); private set
+    var smartDetail by mutableStateOf<app.notracktunes.data.SmartDetail?>(null); private set
+    fun openSmart(id: Int) = launchSafe { smartDetail = api()?.smart(id) }
     var albumTracks by mutableStateOf<List<Track>>(emptyList()); private set
     var artists by mutableStateOf<List<String>>(emptyList()); private set
     var genres by mutableStateOf<List<String>>(emptyList()); private set
@@ -95,6 +98,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         tracks = a.tracks(query)
         albums = a.albums()
         playlists = a.playlists()
+        smartLists = try { a.smartPlaylists() } catch (_: ApiException) { emptyList() }  // older servers
         artists = a.artists()
         genres = a.genres()
         serverQueue = a.queue()

@@ -149,10 +149,10 @@ def iter_audio_files(root: Path):
 
 _UPSERT_SQL = """INSERT INTO tracks (path, mtime_ns, size, title, artist, album, albumartist, genre,
                        year, track_no, disc_no, duration, format, mb_recording_id,
-                       rg_track_gain, rg_album_gain, rg_track_peak, rg_album_peak)
+                       rg_track_gain, rg_album_gain, rg_track_peak, rg_album_peak, added)
    VALUES (:path, :mtime_ns, :size, :title, :artist, :album, :albumartist, :genre,
            :year, :track_no, :disc_no, :duration, :format, :mb_recording_id,
-           :rg_track_gain, :rg_album_gain, :rg_track_peak, :rg_album_peak)
+           :rg_track_gain, :rg_album_gain, :rg_track_peak, :rg_album_peak, unixepoch('subsec'))
    ON CONFLICT(path) DO UPDATE SET
      mtime_ns=excluded.mtime_ns, size=excluded.size, title=excluded.title,
      artist=excluded.artist, album=excluded.album, albumartist=excluded.albumartist,

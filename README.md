@@ -325,3 +325,10 @@ songs are matched by path inside the music folder, MusicBrainz id, or artist + t
 - **More → Upload this phone's music to the server** copies songs that only exist on the phone into your library
   (`Uploads/Artist/Album` in the download folder). Songs the server already has are skipped. Needs
   **Uploads from your phone** turned on in ⚙ Settings (off by default).
+
+### Smart playlists
+
+Sidebar → **Smart playlists +**: combine rules (artist, album, genre, year, length, play count, *added in the last N days*,
+*last played more than N days ago / never*, …), pick an order (random, most played, recently added, …) and an optional
+limit. The live preview shows how many songs match. Smart playlists update themselves; they also appear in the app's
+Playlists tab (play, shuffle, download). "Save as playlist" freezes the current songs into a normal playlist.

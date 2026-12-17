@@ -35,6 +35,7 @@ from .artwork import ArtworkCache
 from .config import Config
 from .db import Database
 from .scanner import scan_library
+from .smart import Rules, SmartIn, evaluate
 
 SESSION_COOKIE = "ntt_session"
 TRACK_COLUMNS = ("id, title, artist, album, albumartist, genre, year, track_no, disc_no, duration, format, plays, "
@@ -712,6 +713,55 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
         finally:
             tmp.unlink(missing_ok=True)
         return result
+
+    # ---- smart playlists ----------------------------------------------------
+    _tcols = ", ".join("t." + c.strip() for c in TRACK_COLUMNS.split(","))
+
+    def _smart(sid: int) -> dict:
+        rows = db.execute("SELECT id, name, rules FROM smart_playlists WHERE id = ?", (sid,))
+        if not rows:
+            raise HTTPException(404, "No such smart playlist")
+        return {"id": rows[0]["id"], "name": rows[0]["name"], "rules": json.loads(rows[0]["rules"])}
+
+    def _smart_tracks(rules: Rules) -> list[dict]:
+        try:
+            return evaluate(db, rules, _tcols)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+
+    @app.get("/api/smart", dependencies=auth)
+    def smart_list():
+        return [{"id": r["id"], "name": r["name"]} for r in
+                db.execute("SELECT id, name FROM smart_playlists ORDER BY name COLLATE NOCASE")]
+
+    @app.post("/api/smart/preview", dependencies=auth)
+    def smart_preview(body: Rules):
+        tracks = _smart_tracks(body)
+        return {"count": len(tracks), "tracks": tracks[:50]}
+
+    @app.post("/api/smart", dependencies=auth, status_code=201)
+    def smart_create(body: SmartIn):
+        _smart_tracks(body.rules)  # validate
+        cur = db.execute("INSERT INTO smart_playlists (name, rules) VALUES (?, ?) RETURNING id",
+                         (body.name.strip(), body.rules.model_dump_json()))
+        return _smart(cur[0]["id"])
+
+    @app.get("/api/smart/{sid}", dependencies=auth)
+    def smart_get(sid: int):
+        sp = _smart(sid)
+        return {**sp, "tracks": _smart_tracks(Rules(**sp["rules"]))}
+
+    @app.put("/api/smart/{sid}", dependencies=auth)
+    def smart_update(sid: int, body: SmartIn):
+        _smart(sid); _smart_tracks(body.rules)
+        db.execute("UPDATE smart_playlists SET name = ?, rules = ? WHERE id = ?",
+                   (body.name.strip(), body.rules.model_dump_json(), sid))
+        return _smart(sid)
+
+    @app.delete("/api/smart/{sid}", dependencies=auth, status_code=204)
+    def smart_delete(sid: int):
+        _smart(sid)
+        db.execute("DELETE FROM smart_playlists WHERE id = ?", (sid,))
 
     # ---- encrypted backup of playlists, play counts, history, queue ---------
     @app.post("/api/backup", dependencies=auth)

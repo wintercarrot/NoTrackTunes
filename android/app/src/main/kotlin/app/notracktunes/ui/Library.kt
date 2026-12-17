@@ -291,10 +291,13 @@ fun AddToPlaylistDialog(vm: MainViewModel, tracks: List<Track>, onDismiss: () ->
 @Composable
 fun PlaylistsTab(vm: MainViewModel, player: PlayerConnection) {
     var open by rememberSaveable { mutableStateOf<Int?>(null) }
+    var openSmart by rememberSaveable { mutableStateOf<Int?>(null) }
     var creating by remember { mutableStateOf(false) }
     if (creating) NameDialog("New playlist", confirm = "Create", onDismiss = { creating = false }) { vm.createPlaylist(it) }
     val id = open
     if (id != null) { PlaylistDetailScreen(vm, player, id) { open = null }; return }
+    val sid = openSmart
+    if (sid != null) { SmartDetailScreen(vm, player, sid) { openSmart = null }; return }
     LazyColumn(Modifier.fillMaxSize()) {
         if (!vm.localOnly) item {
             Row(Modifier.fillMaxWidth().clickable { creating = true }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -315,6 +318,32 @@ fun PlaylistsTab(vm: MainViewModel, player: PlayerConnection) {
             }
             HorizontalDivider()
         }
+        if (vm.smartLists.isNotEmpty()) item {
+            Text("Smart playlists", Modifier.padding(start = 16.dp, top = 20.dp, bottom = 4.dp), style = MaterialTheme.typography.titleSmall)
+        }
+        items(vm.smartLists, key = { "s" + it.id }) { p ->
+            Column(Modifier.fillMaxWidth().clickable { openSmart = p.id }.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Text("✨ ${p.name}"); Text("Updates itself · edit the rules in the web interface", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            HorizontalDivider()
+        }
+    }
+}
+
+@Composable
+private fun SmartDetailScreen(vm: MainViewModel, player: PlayerConnection, id: Int, onBack: () -> Unit) {
+    BackHandler { onBack() }
+    LaunchedEffect(id) { vm.openSmart(id) }
+    val d = vm.smartDetail?.takeIf { it.id == id }
+    val tracks = d?.tracks ?: emptyList()
+    Column(Modifier.fillMaxSize()) {
+        BackTitle("✨ " + (d?.name ?: vm.smartLists.firstOrNull { it.id == id }?.name ?: ""), onBack = onBack)
+        TrackList(vm, tracks, player, header = {
+            if (tracks.isNotEmpty()) PlayAllRow(onPlay = { vm.play(player, tracks, 0) }, onShuffle = { vm.play(player, tracks.shuffled(), 0) },
+                onDownload = { vm.download(tracks) }, onQueue = { vm.addToQueue(player, tracks) })
+            else if (d != null) Text("No songs match these rules right now.", Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }) { i -> vm.play(player, tracks, i) }
     }
 }
 

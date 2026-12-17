@@ -40,6 +40,12 @@ data class Queue(val tracks: List<Track> = emptyList(), val current: Int = 0, va
 data class Playlist(val id: Int, val name: String, val tracks: Int = 0)
 
 @Serializable
+data class SmartPlaylist(val id: Int, val name: String)
+
+@Serializable
+data class SmartDetail(val id: Int, val name: String, val tracks: List<Track> = emptyList())
+
+@Serializable
 data class PlaylistDetail(val id: Int, val name: String, val tracks: List<Track> = emptyList())
 
 @Serializable
