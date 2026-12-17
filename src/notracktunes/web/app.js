@@ -768,6 +768,7 @@ async function showSettings(banner) {
       ...toggles),
     network,
     devicesSection(),
+    backupSection(),
     playbackSection(),
     el("div", { class: "savebar" }, save, msg),
     el("p", { class: "hint" }, "Settings file: ", el("code", {}, st.config_path), " ",
@@ -884,6 +885,52 @@ function devicesSection() {
   }
   render();
   return sec;
+}
+
+// Encrypted backup: playlists, play counts, play history and the queue (your music files aren't included).
+function backupSection() {
+  const msg = el("div", { class: "hint" });
+  const pass = el("input", { type: "password", autocomplete: "new-password", placeholder: "Passphrase (at least 8 characters)" });
+  const exp = el("button", { onclick: async (e) => {
+    e.preventDefault(); msg.className = "hint";
+    if (pass.value.length < 8) { msg.className = "error"; msg.textContent = "Use a passphrase of at least 8 characters."; return; }
+    msg.textContent = "Encrypting…";
+    try {
+      const res = await fetch("/api/backup", { method: "POST", credentials: "same-origin",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ passphrase: pass.value }) });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || res.statusText);
+      const blob = await res.blob();
+      const name = (res.headers.get("Content-Disposition") || "").match(/filename="([^"]+)"/)?.[1] || "notracktunes.nttbackup";
+      const a = el("a", { href: URL.createObjectURL(blob), download: name }); document.body.append(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+      msg.textContent = `Saved ${name}. Keep the passphrase — without it the backup can't be opened.`;
+    } catch (err) { msg.className = "error"; msg.textContent = err.message; }
+  } }, "Download encrypted backup");
+  const file = el("input", { type: "file", accept: ".nttbackup" });
+  const restore = async (apply) => {
+    const f = file.files?.[0];
+    if (!f) throw new Error("Choose a backup file first.");
+    const res = await fetch(`/api/backup/restore?apply=${apply}`, { method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/octet-stream", "X-Backup-Passphrase": pass.value }, body: f });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof d.detail === "string" ? d.detail : res.statusText);
+    return d;
+  };
+  const imp = el("button", { onclick: async (e) => {
+    e.preventDefault(); msg.className = "hint"; msg.textContent = "Checking…";
+    try {
+      const d = await restore(false);
+      if (!confirm(`This backup has ${d.playlists} playlists and ${d.songs} songs; ${d.songs_found} of them are in this library.\n\n` +
+        "Restore it? Playlists from the backup replace ones with the same origin; others are kept. Play counts and history are merged.")) { msg.textContent = ""; return; }
+      const r = await restore(true);
+      msg.textContent = `Restored ${r.playlists} playlists, ${r.history} history entries (${r.songs_found}/${r.songs} songs found).`;
+      loadPlaylists();
+    } catch (err) { msg.className = "error"; msg.textContent = err.message; }
+  } }, "Restore from backup…");
+  return el("section", {}, el("h4", {}, "Backup"),
+    el("div", { class: "hint" }, "Saves your playlists, play counts, listening history and queue in one encrypted file " +
+      "(AES-256, key from your passphrase). Your music files aren't included. Restoring works on another computer too — songs are matched by file path, MusicBrainz id or artist + title."),
+    el("label", {}, "Passphrase"), pass, el("div", {}, exp, " ", file, " ", imp), msg);
 }
 
 async function waitForRestart() {

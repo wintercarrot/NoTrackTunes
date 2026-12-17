@@ -129,6 +129,10 @@ class TokenIn(BaseModel):
     token: str = Field(max_length=1024)
 
 
+class BackupIn(BaseModel):
+    passphrase: str = Field(min_length=8, max_length=1024)
+
+
 class PairIn(BaseModel):
     name: str = Field("Phone", min_length=1, max_length=60)
     address: str | None = Field(None, max_length=255)
@@ -338,6 +342,8 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
         """Local play count (stays on this device unless sync is on)."""
         with state_guard():
             db.execute("UPDATE tracks SET plays = plays + 1 WHERE id = ?", (body.track_id,))
+            db.execute("INSERT INTO play_history (track_id, at) SELECT id, ? FROM tracks WHERE id = ?",
+                       (time.time(), body.track_id))
             if sync:
                 sync.record_play(body.track_id)
                 sync.local_changed()
@@ -631,6 +637,43 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
         if not devices.revoke(tid):
             raise HTTPException(404, "Unknown device")
         return {"ok": True}
+
+    # ---- encrypted backup of playlists, play counts, history, queue ---------
+    @app.post("/api/backup", dependencies=auth)
+    def backup_export(body: BackupIn):
+        from .backup import BackupError, build, encrypt
+        try:
+            blob = encrypt(build(db, roots, sync.device_name if sync else None), body.passphrase)
+        except BackupError as e:
+            raise HTTPException(422, str(e))
+        name = time.strftime("notracktunes-%Y-%m-%d.nttbackup")
+        return Response(blob, media_type="application/octet-stream",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+    @app.post("/api/backup/restore", dependencies=auth)
+    async def backup_restore(request: Request, apply: bool = False):
+        from starlette.concurrency import run_in_threadpool
+        from .backup import MAX_SIZE, BackupError, decrypt, restore
+        passphrase = request.headers.get("x-backup-passphrase", "")
+        chunks, size = [], 0
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > MAX_SIZE:
+                raise HTTPException(413, "File too large to be a NoTrackTunes backup.")
+            chunks.append(chunk)
+
+        def work():
+            data = decrypt(b"".join(chunks), passphrase)
+            with state_guard():
+                summary = restore(db, roots, data, apply=apply)
+                for pid in summary.pop("changed_playlists"):
+                    after_change("playlist", pid)
+            return summary
+        try:
+            summary = await run_in_threadpool(work)
+        except BackupError as e:
+            raise HTTPException(422, str(e))
+        return {**summary, "applied": apply}
 
     # ---- handoff position (resume on another browser / device) -------------
     @app.put("/api/queue/position", dependencies=auth)

@@ -82,6 +82,11 @@ class Database:
             self._conn.execute("UPDATE tracks SET mtime_ns = 0")  # re-read tags on next scan
         if "plays" not in cols:
             self._conn.execute("ALTER TABLE tracks ADD COLUMN plays INTEGER NOT NULL DEFAULT 0")
+        # Play history (when each song was played). Local only; used for backups and smart playlists.
+        self._conn.execute("CREATE TABLE IF NOT EXISTS play_history ("
+                           "track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, at REAL NOT NULL)")
+        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_history_at ON play_history(at)")
+        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_history_track ON play_history(track_id)")
         pl_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(playlists)")}
         if "uuid" not in pl_cols:
             self._conn.execute("ALTER TABLE playlists ADD COLUMN uuid TEXT")

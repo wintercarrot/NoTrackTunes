@@ -309,3 +309,10 @@ Then **Show pairing QR code** and scan it in the app (**Connect → Scan pairing
 - A paired device can use the library but can't pair or remove other devices. Pairing is only possible from the computer.
 - The main token (Settings → Access from other devices) still works, e.g. for the web interface on other computers.
 
+
+### Backup
+
+⚙ **Settings → Backup** saves playlists, play counts, listening history and the queue into one encrypted
+`.nttbackup` file (AES-256-GCM, key derived from your passphrase with scrypt). Music files aren't included.
+Restoring shows what it will do first, merges instead of overwriting, and also works on another computer:
+songs are matched by path inside the music folder, MusicBrainz id, or artist + title.
