@@ -1,0 +1,107 @@
+"""Album art: embedded covers (ID3 APIC, FLAC/Ogg pictures, MP4 covr) or a cover file in the folder.
+
+Everything is local; nothing is looked up online. Image bytes come from untrusted files, so only
+JPEG/PNG/WebP/GIF are served (checked by magic bytes, not by what the tag claims), with a size cap.
+"""
+
+from __future__ import annotations
+
+import base64
+import threading
+from collections import OrderedDict
+from pathlib import Path
+
+MAX_BYTES = 10 * 1024 * 1024
+FOLDER_NAMES = ("cover", "folder", "front", "album", "albumart")
+FOLDER_EXTS = (".jpg", ".jpeg", ".png", ".webp")
+
+
+def sniff(data: bytes) -> str | None:
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    return None
+
+
+def _embedded(path: Path) -> bytes | None:
+    try:
+        import mutagen
+        f = mutagen.File(path)
+    except Exception:
+        return None
+    if f is None:
+        return None
+    pics = []
+    try:
+        tags = f.tags
+        if tags is not None and hasattr(tags, "getall"):  # ID3
+            pics = [(p.type, p.data) for p in tags.getall("APIC")]
+        elif tags is not None and "covr" in tags:  # MP4
+            pics = [(3, bytes(c)) for c in tags["covr"]]
+        if not pics and getattr(f, "pictures", None):  # FLAC
+            pics = [(p.type, p.data) for p in f.pictures]
+        if not pics and tags is not None:  # Ogg/Opus
+            from mutagen.flac import Picture
+            for b64 in (tags.get("metadata_block_picture") or []):
+                try:
+                    p = Picture(base64.b64decode(b64))
+                    pics.append((p.type, p.data))
+                except Exception:
+                    continue
+    except Exception:
+        return None
+    pics = [(t, d) for t, d in pics if d and len(d) <= MAX_BYTES]
+    if not pics:
+        return None
+    pics.sort(key=lambda p: 0 if p[0] == 3 else 1)  # 3 = front cover
+    return pics[0][1]
+
+
+def _folder(path: Path) -> bytes | None:
+    try:
+        entries = {p.name.lower(): p for p in path.parent.iterdir() if p.is_file() and not p.is_symlink()}
+    except OSError:
+        return None
+    for stem in FOLDER_NAMES:
+        for ext in FOLDER_EXTS:
+            p = entries.get(stem + ext)
+            if p is not None and p.stat().st_size <= MAX_BYTES:
+                try:
+                    return p.read_bytes()
+                except OSError:
+                    return None
+    return None
+
+
+class ArtworkCache:
+    """Small in-memory LRU keyed by (path, mtime)."""
+
+    def __init__(self, max_items: int = 200):
+        self._items: OrderedDict[tuple[str, int], tuple[bytes, str] | None] = OrderedDict()
+        self._max = max_items
+        self._lock = threading.Lock()
+
+    def get(self, path: Path) -> tuple[bytes, str] | None:
+        try:
+            key = (str(path), path.stat().st_mtime_ns)
+        except OSError:
+            return None
+        with self._lock:
+            if key in self._items:
+                self._items.move_to_end(key)
+                return self._items[key]
+        result = None
+        for data in (_embedded(path), _folder(path)):
+            if data and (mime := sniff(data)):
+                result = (data, mime)
+                break
+        with self._lock:
+            self._items[key] = result
+            while len(self._items) > self._max:
+                self._items.popitem(last=False)
+        return result

@@ -153,3 +153,34 @@ def test_syncthing_conflict_copies_ignored(tmp_path):
     make_wav(tmp_path / "Song.sync-conflict-20261217-101500-ABCDEFG.wav")
     make_wav(tmp_path / "~syncthing~Song.wav.tmp.wav")
     assert [p.name for p in iter_audio_files(tmp_path)] == ["Song.wav"]
+
+
+def test_cover_art_embedded_and_folder(tmp_path):
+    """Embedded ID3 cover is served with a sniffed type; folder cover.jpg is the fallback; junk is refused."""
+    import shutil, subprocess
+    from fastapi.testclient import TestClient
+    from mutagen.id3 import APIC, ID3
+    from notracktunes.api import create_app
+    from notracktunes.config import Config
+    if not shutil.which("ffmpeg"):
+        import pytest; pytest.skip("ffmpeg needed")
+    music = tmp_path / "music"; (music / "a").mkdir(parents=True); (music / "b").mkdir(); (music / "c").mkdir()
+    png = b"\x89PNG\r\n\x1a\n" + b"\0" * 32
+    jpg = b"\xff\xd8\xff\xe0" + b"\0" * 32
+    for d in ("a", "b", "c"):
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=duration=1",
+                        "-metadata", f"album=Album {d}", str(music / d / "t.mp3")], check=True)
+    tags = ID3(music / "a" / "t.mp3"); tags.add(APIC(mime="image/png", type=3, data=png)); tags.save()
+    (music / "b" / "cover.jpg").write_bytes(jpg)
+    tags = ID3(music / "c" / "t.mp3"); tags.add(APIC(mime="image/png", type=3, data=b"<script>")); tags.save()
+    cfg = Config(library_paths=(music,), data_dir=tmp_path / "d")
+    app = create_app(cfg)
+    c = TestClient(app)
+    c.post("/api/library/scan")
+    ids = {t["album"]: t["id"] for t in c.get("/api/tracks").json()}
+    r = c.get(f"/api/tracks/{ids['Album a']}/cover")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/png" and r.content == png
+    r = c.get(f"/api/tracks/{ids['Album b']}/cover")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
+    assert c.get(f"/api/tracks/{ids['Album c']}/cover").status_code == 404
+    assert c.get("/api/albums/cover", params={"album": "Album a"}).status_code == 200

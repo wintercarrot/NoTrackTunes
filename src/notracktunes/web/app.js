@@ -92,6 +92,7 @@ async function show(view, arg = null) {
     title.textContent = `${albums.length} albums`;
     renderTiles(albums.map((a) => ({
       label: a.album, sub: [a.artist, a.year].filter(Boolean).join(" · "),
+      cover: `/api/albums/cover?album=${encodeURIComponent(a.album)}${a.artist ? `&artist=${encodeURIComponent(a.artist)}` : ""}`,
       onclick: () => show("tracks", { album: a.album }),
     })));
   } else if (view === "genres") {
@@ -124,7 +125,14 @@ function renderTiles(items) {
   const content = $("#content");
   if (!items.length) return content.replaceChildren(el("p", { class: "empty" }, "Nothing here yet."));
   content.replaceChildren(el("div", { class: "grid" },
-    ...items.map((i) => el("button", { class: "tile", onclick: i.onclick }, i.label, el("small", {}, i.sub ?? "")))));
+    ...items.map((i) => el("button", { class: "tile", onclick: i.onclick },
+      ...(i.cover ? [coverImg(i.cover)] : []), i.label, el("small", {}, i.sub ?? "")))));
+}
+// Cover image that quietly disappears when there is no art.
+function coverImg(src) {
+  const img = el("img", { class: "cover", alt: "", loading: "lazy", src });
+  img.addEventListener("error", () => img.classList.add("none"));
+  return img;
 }
 
 function renderTracks(tracks, opts = {}) {
@@ -608,6 +616,7 @@ function renderOutput() {
     const st = target.state ?? {};
     const pos = (st.position ?? 0) + (!st.paused && st.updated ? Date.now() / 1000 - st.updated : 0);
     $("#np-title").textContent = st.title ?? (st.error ? "⚠ " + st.error : "Nothing playing");
+    if (st.track_id && !npCover.src.endsWith(`/api/tracks/${st.track_id}/cover`)) setCover(`/api/tracks/${st.track_id}/cover`);
     $("#np-artist").textContent = [st.artist, `on ${target.name}`].filter(Boolean).join(" — ");
     $("#play").textContent = st.paused ? "▶" : "⏸";
     $("#time-cur").textContent = fmtTime(pos) || "0:00";
@@ -630,6 +639,7 @@ $("#output").addEventListener("click", (ev) => {
     live.target = null; renderOutput();
     const t = state.queue[state.current];
     $("#np-title").textContent = t?.title ?? "Nothing playing"; $("#np-artist").textContent = t?.artist ?? "";
+    setCover(t ? `/api/tracks/${t.id}/cover` : null);
     $("#play").textContent = audio.paused ? "▶" : "⏸"; $("#volume").value = audio.volume;
   };
   const menu = el("div", { class: "menu" },
@@ -821,6 +831,10 @@ async function setQueue(ids, current, autoplay = false) {
   state.queue = q.tracks; state.current = q.current;
   if (autoplay) playIndex(state.current); else if (state.view === "queue") show("queue");
 }
+const npCover = $("#np-cover");
+npCover.addEventListener("error", () => { npCover.hidden = true; });
+npCover.addEventListener("load", () => { npCover.hidden = false; });
+function setCover(src) { if (src) npCover.src = src; else npCover.hidden = true; }
 function playIndex(i, startAt = 0, autoplay = true) {
   if (!state.queue[i]) return;
   state.current = i;
@@ -833,6 +847,7 @@ function playIndex(i, startAt = 0, autoplay = true) {
   $("#np-title").textContent = t.title ?? "";
   $("#np-artist").textContent = [t.artist, t.album].filter(Boolean).join(" — ");
   document.title = `${t.title} · NoTrackTunes`;
+  setCover(`/api/tracks/${t.id}/cover`);
   if ("mediaSession" in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: t.title ?? "", artist: t.artist ?? "", album: t.album ?? "" });
   api("/queue", { method: "PUT", body: { track_ids: state.queue.map((x) => x.id), current: i } }).catch(() => {});
   if (["queue", "tracks", "playlist"].includes(state.view)) highlightPlaying();

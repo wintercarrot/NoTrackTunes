@@ -8,6 +8,10 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DataSourceBitmapLoader
+import androidx.media3.session.CacheBitmapLoader
+import com.google.common.util.concurrent.MoreExecutors
+import java.util.concurrent.Executors
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import app.notracktunes.data.LiveCommand
 import app.notracktunes.data.LocalLibrary
@@ -69,6 +73,10 @@ class PlaybackService : MediaSessionService() {
         session = MediaSession.Builder(this, player)
             .setSessionActivity(openApp)
             .setCallback(callback)
+            // Load artwork through the authenticated client (the default loader wouldn't send the token).
+            .setBitmapLoader(CacheBitmapLoader(DataSourceBitmapLoader(
+                MoreExecutors.listeningDecorator(Executors.newSingleThreadExecutor()),
+                DefaultDataSource.Factory(this, OkHttpDataSource.Factory(app.http)))))
             .build()
 
         scope.launch { scrobbling = runCatching { app.api()?.features()?.get("scrobbling") == true }.getOrDefault(false) }
@@ -127,7 +135,13 @@ class PlaybackService : MediaSessionService() {
         // Prefer a downloaded copy on the phone (works without the server), then the server stream.
         val uri = if (id.startsWith("local:")) id.removePrefix("local:").toLongOrNull()?.let { LocalLibrary.uriFor(it) }
                   else id.toIntOrNull()?.let { n -> app.downloads.uriFor(n) ?: app.api()?.let { Uri.parse(it.streamUrl(n)) } }
-        return if (uri == null) item else item.buildUpon().setUri(uri).build()
+        if (uri == null) return item
+        val b = item.buildUpon().setUri(uri)
+        // Server cover for the notification / lock screen (downloaded and phone files carry their own embedded art).
+        val n = id.toIntOrNull()
+        if (n != null && app.downloads.uriFor(n) == null && item.mediaMetadata.artworkUri == null)
+            app.api()?.let { b.setMediaMetadata(item.mediaMetadata.buildUpon().setArtworkUri(Uri.parse(it.coverUrl(n))).build()) }
+        return b.build()
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session

@@ -8,3 +8,11 @@ dist/
 config.toml
 .env
 .DS_Store
+# Local assistant notes
+CLAUDE.md
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+*.jks
+keystore.properties

@@ -30,6 +30,7 @@ from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import __version__
+from .artwork import ArtworkCache
 from .config import Config
 from .db import Database
 from .scanner import scan_library
@@ -384,11 +385,33 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
             raise HTTPException(404, "Track not available")
         return path
 
+    artwork = ArtworkCache()
+
     @app.get("/api/tracks/{track_id}/stream", dependencies=auth)
     def stream(track_id: int):
         path = _track_path(track_id)
         mime = MIME.get(path.suffix.lower().lstrip("."), "application/octet-stream")
         return FileResponse(path, media_type=mime)  # supports HTTP Range for seeking
+
+    @app.get("/api/tracks/{track_id}/cover", dependencies=auth)
+    def cover(track_id: int):
+        art = artwork.get(_track_path(track_id))
+        if art is None:
+            raise HTTPException(404, "No cover")
+        data, mime = art
+        return Response(data, media_type=mime, headers={
+            "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"})
+
+    @app.get("/api/albums/cover", dependencies=auth)
+    def album_cover(album: str, artist: str | None = None):
+        sql = "SELECT id FROM tracks WHERE album = ?" + (" AND (albumartist = ? OR artist = ?)" if artist else "")
+        rows = db.execute(sql + " ORDER BY disc_no, track_no LIMIT 5", (album, artist, artist) if artist else (album,))
+        for r in rows:
+            try:
+                return cover(r["id"])
+            except HTTPException:
+                continue
+        raise HTTPException(404, "No cover")
 
     # ---- playlists ----------------------------------------------------------
     def _check_tracks(ids: list[int]) -> None:

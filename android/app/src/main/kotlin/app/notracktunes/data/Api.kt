@@ -26,6 +26,9 @@ class Api(val base: HttpUrl, private val http: OkHttpClient) {
     fun url(path: String): HttpUrl = base.resolve(path.removePrefix("/")) ?: throw ApiException("Bad path")
 
     fun streamUrl(trackId: Int): String = url("api/tracks/$trackId/stream").toString()
+    fun coverUrl(trackId: Int): String = url("api/tracks/$trackId/cover").toString()
+    fun albumCoverUrl(album: String, artist: String?): String = url("api/albums/cover").newBuilder()
+        .addQueryParameter("album", album).apply { if (artist != null) addQueryParameter("artist", artist) }.build().toString()
 
     private suspend inline fun <reified T> call(method: String, path: String, body: String? = null, query: Map<String, String> = emptyMap()): T =
         withContext(Dispatchers.IO) {

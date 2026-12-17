@@ -311,10 +311,15 @@ fun AlbumsTab(vm: MainViewModel, player: PlayerConnection) {
     }
     LazyColumn(Modifier.fillMaxSize()) {
         items(vm.albums, key = { "${it.album}-${it.artist}" }) { a ->
-            Column(Modifier.fillMaxWidth().clickable { open = a.album }.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                Text(a.album, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(listOfNotNull(a.artist, a.year?.toString(), "${a.tracks} tracks").joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(Modifier.fillMaxWidth().clickable { open = a.album }.padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Cover(vm.albumCoverUrl(a.album, a.artist), Modifier.size(56.dp))
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text(a.album, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(listOfNotNull(a.artist, a.year?.toString(), "${a.tracks} tracks").joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
             HorizontalDivider()
         }
@@ -412,6 +417,9 @@ fun MiniPlayer(vm: MainViewModel, player: PlayerConnection, onOpen: () -> Unit, 
             LinearProgressIndicator(progress = { frac.coerceIn(0f, 1f) }, Modifier.fillMaxWidth().height(2.dp))
             Row(Modifier.fillMaxWidth().clickable(onClick = if (remote != null) onDevices else onOpen).padding(start = 12.dp, end = 12.dp, top = 8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
+                if (remote != null) Cover(vm.coverUrl(remote.state.trackId), Modifier.size(44.dp))
+                else Cover(player.artworkUri, Modifier.size(44.dp), player.artworkData)
+                Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text((if (remote != null) remote.state.title else player.title) ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                     Text((if (remote != null) remote.state.artist else player.artist) ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
@@ -451,8 +459,7 @@ fun PlayerScreen(player: PlayerConnection, vm: MainViewModel, onClose: () -> Uni
             if (!vm.localOnly) TextButton(onClick = { showDevices = true }) { Icon(Icons.Filled.Devices, null); Spacer(Modifier.width(6.dp)); Text("Devices") }
         }
         Spacer(Modifier.weight(1f))
-        Box(Modifier.size(240.dp).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f), MaterialTheme.shapes.extraLarge),
-            contentAlignment = Alignment.Center) { Icon(Icons.Filled.Album, null, Modifier.size(120.dp), tint = MaterialTheme.colorScheme.primary) }
+        Cover(player.artworkUri, Modifier.size(280.dp), player.artworkData)
         Spacer(Modifier.height(32.dp))
         Text(player.title ?: "Nothing playing", style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
         Text(listOfNotNull(player.artist, player.album).joinToString(" — "), color = MaterialTheme.colorScheme.onSurfaceVariant,

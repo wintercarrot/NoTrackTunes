@@ -24,6 +24,8 @@ class PlayerConnection(context: Context) {
     var title by mutableStateOf<String?>(null); private set
     var artist by mutableStateOf<String?>(null); private set
     var album by mutableStateOf<String?>(null); private set
+    var artworkUri by mutableStateOf<String?>(null); private set
+    var artworkData by mutableStateOf<ByteArray?>(null); private set
     var isPlaying by mutableStateOf(false); private set
     var currentId by mutableStateOf<String?>(null); private set  // mediaId
     var index by mutableIntStateOf(0); private set
@@ -52,6 +54,8 @@ class PlayerConnection(context: Context) {
         val p = player ?: return
         val md = p.mediaMetadata
         title = md.title?.toString(); artist = md.artist?.toString(); album = md.albumTitle?.toString()
+        artworkUri = md.artworkUri?.toString()
+        if (artworkData !== md.artworkData) artworkData = md.artworkData
         isPlaying = p.isPlaying
         currentId = p.currentMediaItem?.mediaId
         index = p.currentMediaItemIndex; count = p.mediaItemCount

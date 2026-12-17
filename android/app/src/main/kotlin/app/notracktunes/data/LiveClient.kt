@@ -21,6 +21,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 
 data class LiveState(
+    val trackId: Int? = null,
     val title: String? = null, val artist: String? = null, val position: Double = 0.0,
     val duration: Double = 0.0, val paused: Boolean = true, val updated: Double = 0.0,
 )
@@ -99,7 +100,7 @@ class LiveClient(private val http: OkHttpClient) {
                     val p = e.jsonObject
                     val s = p["state"]?.jsonObject ?: JsonObject(emptyMap())
                     LivePlayer(str("id", p) ?: "", str("name", p) ?: "?", str("kind", p) ?: "browser",
-                        LiveState(str("title", s), str("artist", s), num("position", s) ?: 0.0, num("duration", s) ?: 0.0,
+                        LiveState(runCatching { s["track_id"]?.jsonPrimitive?.intOrNull }.getOrNull(), str("title", s), str("artist", s), num("position", s) ?: 0.0, num("duration", s) ?: 0.0,
                             runCatching { s["paused"]?.jsonPrimitive?.booleanOrNull }.getOrNull() ?: true, num("updated", s) ?: 0.0))
                 }
             }.getOrDefault(emptyList())

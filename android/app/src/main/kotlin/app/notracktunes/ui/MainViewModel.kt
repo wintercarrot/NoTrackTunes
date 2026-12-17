@@ -46,6 +46,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val downloads get() = app.downloads
 
+    fun coverUrl(trackId: Int?): String? = trackId?.takeIf { !localOnly }?.let { api()?.coverUrl(it) }
+    fun albumCoverUrl(album: String, artist: String?): String? = if (localOnly) null else api()?.albumCoverUrl(album, artist)
+
     private var searchJob: Job? = null
 
     private fun launchSafe(block: suspend () -> Unit) = viewModelScope.launch {
