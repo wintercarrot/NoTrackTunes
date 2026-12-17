@@ -284,6 +284,12 @@ Done: everything above. Next ideas (not started):
   optionally queue the missing ones for download. Export to M3U/CSV as well.
 - **Downloads and tools on the phone:** search and start downloads, Soulseek, tag editing (MusicBrainz, genre),
   duplicates and smart-playlist editing natively in the app instead of only in the web UI.
+- **Statistics and insights:** top artists/albums/songs/genres per week/month/year, listening time, streaks,
+  listening by hour/weekday, "rediscover" forgotten favourites, library stats (formats, bitrates, missing tags/covers)
+  — all computed locally from your own play history, nothing sent anywhere.
+- **Equalizer and sound settings:** graphic EQ with presets (per device / per output like headphones vs. speaker),
+  bass/treble, crossfade, playback speed, mono, volume leveling options; in the app (Android audio effects) and the
+  web/desktop player (Web Audio).
 - **iPhone app:** postponed (needs Xcode and an Apple ID).
 
 ## License
