@@ -1,0 +1,274 @@
+# NoTrackTunes
+
+A privacy-first, local-first, open-source music player. It works fully offline
+with nothing but a folder of music. Downloading, tagging, recommendations and
+sync are optional subsystems, and **all of them are off by default**.
+
+> Status: early development. Done: core library + playback + web UI, downloads (yt-dlp),
+> tagging (MusicBrainz), recommendations + scrobbling (ListenBrainz), multi-device sync.
+
+## Quick start
+
+Install once (puts a `notracktunes` command on your PATH):
+
+```sh
+uv tool install ".[downloads]"     # from this folder; or: pipx install ".[downloads]"
+```
+
+Then just run:
+
+```sh
+notracktunes
+```
+
+Your browser opens. On first start it asks for your music folder. Everything else
+(downloads, tagging, ListenBrainz, sync, multi-room) can be switched on and off under
+**⚙ Settings**, with no command-line flags. Changes apply after a two-second automatic restart.
+
+- `notracktunes serve` starts without opening a browser (for services/Docker).
+- Settings are stored in `~/.config/notracktunes/config.toml` on Linux
+  (`~/Library/Application Support/notracktunes/config.toml` on macOS), with owner-only
+  permissions. Environment variables (`NTT_*`) still override it; such settings show as 🔒 in the app.
+- Network access (host, port, access token, TLS) is only configurable in that file or by env,
+  so the web page can never expose your server to the network.
+
+### Docker (server mode)
+
+```sh
+export NTT_API_TOKEN=$(openssl rand -hex 32)
+cp docker-compose.example.yml docker-compose.yml   # edit your music path
+docker compose up -d
+```
+
+## Privacy
+
+With default settings NoTrackTunes makes **no outbound network connections at all**:
+no telemetry, no analytics, no accounts, no CDNs or web fonts. Every external
+call is gated behind a feature toggle and listed here:
+
+| Feature toggle    | External service          | What is sent                  | Status        |
+|-------------------|---------------------------|-------------------------------|---------------|
+| `downloads`       | YouTube (via yt-dlp)      | Your search queries; your IP  | ✅ yt-dlp     |
+|                   | Soulseek (via slskd)      | Your search queries           | planned       |
+| `tagging`         | MusicBrainz               | Title/artist/album you search for, only when you click Search | ✅ |
+| `scrobbling`      | ListenBrainz              | Tracks you listen to (title, artist, album, duration, MB ID) + your token | ✅ |
+| `recommendations` | ListenBrainz              | Your public username only; no listening data | ✅ |
+| `multiroom`       | Your local Snapcast server | Audio stream (local network only) | ✅ |
+| `sync`            | Your own devices, via Syncthing | Playlists, queue, play counts, device name. Over Syncthing's TLS; no NoTrackTunes server | ✅ |
+
+Scrobbling and recommendations are deliberately separate toggles.
+
+## Downloads (optional)
+
+```sh
+uv sync --extra downloads        # or: pip install 'notracktunes[downloads]'
+NTT_FEATURE_DOWNLOADS=true NTT_LIBRARY_PATHS=~/Music uv run notracktunes serve
+```
+
+A **Downloads** tab appears in the UI. Files land in `download_path` (default:
+your first library folder) as `Artist/Title.ext`, exactly like manually added music.
+Installing [ffmpeg](https://ffmpeg.org/) is recommended: audio is then extracted
+without re-encoding and tags are embedded. Without it, only native `.m4a` streams are used.
+
+How downloads are contained:
+- yt-dlp runs as a subprocess with an argv list (no shell), `--ignore-config`, a minimal
+  environment (no inherited secrets), no cookies, and user input only after `--`.
+- Only validated video ids are downloaded, and the app builds the URL itself.
+- Output goes to a private staging folder. Each file must be a real, parseable audio file
+  with an allowed extension (no symlinks, size-capped) before it's moved into your library.
+  Anything else is discarded.
+- Existing files are never overwritten.
+
+Only download content you have the right to download.
+
+## Tagging (optional)
+
+```sh
+NTT_FEATURE_TAGGING=true uv run notracktunes serve
+```
+
+Open a track's **⋯** menu, then **Edit tags / MusicBrainz…**. Pick a match, review the
+per-field diff, and write only the fields you tick. You can also edit tags manually.
+
+- **Nothing is written without your explicit click.** Empty fields are pre-selected;
+  replacing an existing value must be ticked by hand and confirmed.
+- **Every change is reversible.** The old values are read from the file and saved before
+  each write. The **Tag history** view reverts any change. If you edited the tags again
+  since, it warns you before overwriting.
+- Only these fields are ever touched: title, artist, album, album artist, date, track/disc
+  number, and MusicBrainz IDs (MB IDs aren't supported in WAV/AIFF). All other tags and
+  embedded art are left exactly as they were.
+- MusicBrainz requests use HTTPS, MusicBrainz's 1 request/second limit, automatic
+  backoff when it's busy, and a generic User-Agent with no personal info.
+
+## ListenBrainz (optional, two separate toggles)
+
+```sh
+# Recommendations only: nothing about your listening is sent
+NTT_FEATURE_RECOMMENDATIONS=true NTT_LISTENBRAINZ_USER=yourname uv run notracktunes serve
+
+# Scrobbling (token from https://listenbrainz.org/settings/)
+NTT_FEATURE_SCROBBLING=true NTT_LISTENBRAINZ_TOKEN=... uv run notracktunes serve
+```
+
+- **For you** shows your ListenBrainz "Created for you" playlists (Weekly Jams,
+  Weekly Exploration, ...). Tracks are matched to your library by MusicBrainz ID, then
+  by title + artist. You can play the ones you have or save them as a playlist. Missing
+  tracks get a **Find** button if downloads are enabled.
+- **Scrobbling** follows ListenBrainz's rule: a listen counts after half the track or
+  4 minutes. Seeking doesn't count. Listens are queued locally first, so offline
+  listening is sent later. An invalid token stops sending and shows a warning.
+- The token is never returned by the API, shown in the UI, or written to logs.
+  Prefer the env var over the config file.
+
+## Sync between devices (optional)
+
+You need [Syncthing](https://syncthing.net/) on each device, sharing your music folder.
+
+```sh
+NTT_FEATURE_SYNC=true NTT_DEVICE_NAME=laptop uv run notracktunes serve
+# optional, for status + automatic rescans (Syncthing → Actions → Settings → API Key):
+NTT_SYNCTHING_API_KEY=...
+```
+
+- **Files** are synced by Syncthing. NoTrackTunes only reads Syncthing's local API to
+  show status, and rescans your library when Syncthing delivers new files.
+- **Playlists, the play queue and play counts** sync through a hidden folder,
+  `<music>/.notracktunes/`, inside the folder Syncthing already shares. Each device writes
+  only its own file there and merges the others'. The data is a CRDT (Yjs, via
+  [pycrdt](https://github.com/jupyter-server/pycrdt)), so edits made offline on several
+  devices merge without conflicts or lost changes:
+  - Two devices adding to the same playlist → both additions are kept.
+  - Plays on two devices → counts add up.
+  - Deleting a playlist on one device deletes it everywhere.
+  - A playlist entry whose file hasn't arrived yet is kept and appears once the file syncs.
+- No central server, account, or custom network protocol. All transport security comes
+  from Syncthing (TLS with device authentication), on your LAN or via its relays.
+- Every device works fully on its own. Sync just happens whenever devices can reach each other.
+- The shared queue means you can continue on another device where you left off.
+  If two devices play at the same time, the most recent queue change wins.
+
+Play counts are always kept locally (like any player). They only leave the device
+when sync is on, and then only to your own devices.
+
+## Duplicates
+
+**Duplicates** (sidebar) groups likely copies of the same song: same MusicBrainz ID, or
+same title + artist with nearly the same length (live versions and remixes of different
+length are not grouped). The best copy is pre-selected: lossless, then higher bitrate,
+then better tags. **Keep selected** moves the others to a trash folder
+(`<music>/.notracktunes-trash/`); **Trash** can restore them. Only "Empty trash"
+deletes for good. "Not duplicates" hides a group permanently.
+
+Downloads also try to prevent duplicates. Before queueing, NoTrackTunes warns if you
+already have that song, already downloaded it, or (with sync) another device already
+queued or downloaded it. You can still choose "Download anyway". Syncthing conflict
+copies (`*.sync-conflict-*`) are never added to the library.
+
+## Live playback: remote control, handoff, multi-room
+
+Every browser with NoTrackTunes open is a **player**. The **🔊** button in the player bar shows all of them:
+- **Control** another player in real time (play/pause/skip/seek/volume), Spotify-Connect style.
+- **Move playback** to another player. It continues the same track at the same second.
+- **Handoff:** the playback position is saved every few seconds (and synced with sync on).
+  Open NoTrackTunes elsewhere and click **⏯ Resume … (from laptop)**.
+- **Multi-room** (`NTT_FEATURE_MULTIROOM=true`): adds a "Multi-room (Snapcast)" player that
+  plays on the server and streams to [Snapcast](https://github.com/badaix/snapcast), which
+  plays in sync on all your Snapcast speakers. Needs ffmpeg and this snapserver source:
+  `source = tcp://127.0.0.1:4953?name=NoTrackTunes&mode=server`
+  (`NTT_SNAPCAST_HOST`/`NTT_SNAPCAST_PORT` to change).
+
+To control one device from another (e.g. phone → laptop), the phone must reach the
+laptop's server. Bind to your network with a token and TLS, e.g. with a
+[Tailscale](https://tailscale.com/kb/1153/enabling-https) or mkcert certificate:
+
+```sh
+NTT_HOST=0.0.0.0 NTT_API_TOKEN=$(openssl rand -hex 32) \
+NTT_TLS_CERT=laptop.crt NTT_TLS_KEY=laptop.key uv run notracktunes serve
+```
+
+## Your music stays yours
+
+- The core **never writes to your audio files**. It only reads tags (via [mutagen](https://mutagen.readthedocs.io/)).
+  Only the optional tagging feature writes, and only on your explicit request.
+- The database is just an index plus playlists/queue. Delete it and your music is untouched.
+- If a library folder goes missing (e.g. an unmounted drive), its tracks are kept, not purged.
+
+## Security
+
+- Listens on `127.0.0.1` by default. It **refuses** to bind to other addresses without an `api_token`. Use a TLS reverse proxy for remote access.
+- Host-header allowlist (DNS-rebinding protection) and cross-site request blocking, so other websites can't drive your local instance.
+- Strict Content-Security-Policy. The UI never injects tag text as HTML.
+- Audio is served by track ID only, and paths are re-checked against the library roots.
+- Tags are untrusted input: per-file error isolation and length-capped fields.
+- Download providers must spawn subprocesses with argv lists, never shell strings (see `providers/base.py`).
+
+## Configuration
+
+| Env var                     | Config key        | Default                 |
+|-----------------------------|-------------------|-------------------------|
+| `NTT_CONFIG`                | –                 | platform config dir     |
+| `NTT_LIBRARY_PATHS`         | `library_paths`   | none (`:`-separated)    |
+| `NTT_DATA_DIR`              | `data_dir`        | platform data dir       |
+| `NTT_HOST` / `NTT_PORT`     | `host` / `port`   | `127.0.0.1` / `8411`    |
+| `NTT_DOWNLOAD_PATH`         | `download_path`   | first library path      |
+| `NTT_LISTENBRAINZ_USER`     | `listenbrainz_user` | none                  |
+| `NTT_LISTENBRAINZ_TOKEN`    | `listenbrainz_token` | none (secret)        |
+| `NTT_DEVICE_NAME`           | `device_name`     | hostname                |
+| `NTT_SYNC_DIR`              | `sync_dir`        | `<first library>/.notracktunes` |
+| `NTT_SYNCTHING_URL`         | `syncthing_url`   | `http://127.0.0.1:8384` |
+| `NTT_SYNCTHING_API_KEY`     | `syncthing_api_key` | none (secret)         |
+| `NTT_TLS_CERT` / `NTT_TLS_KEY` | `tls_cert` / `tls_key` | none            |
+| `NTT_SNAPCAST_HOST` / `_PORT` | `snapcast_host` / `snapcast_port` | `127.0.0.1` / `4953` |
+| `NTT_API_TOKEN`             | `api_token`       | none                    |
+| `NTT_FEATURE_<NAME>`        | `[features]`      | all `false`             |
+
+## Architecture
+
+```
+src/notracktunes/
+  config.py     file + env config, feature toggles
+  db.py         SQLite index (cache of disk + app state)
+  scanner.py    read-only incremental library scan
+  api.py        HTTP API — the only way UIs touch data
+  net.py        shared hardened HTTPS client (retries, size cap, generic UA)
+  live.py       live hub (remote control/transfer) + Snapcast multi-room player
+  dedupe.py     duplicate detection + restorable trash
+  matching.py   fuzzy track identity
+  sync.py       CRDT state sync via a Syncthing-shared folder + Syncthing status
+  listenbrainz.py  scrobble queue + recommendations (independent)
+  tagging.py    MusicBrainz lookup, previewable + reversible tag writes
+  downloads.py  job queue: stage -> validate -> move into library -> index
+  providers/    pluggable download providers (base.py, ytdlp.py)
+  web/          dependency-free web UI (no build step)
+```
+
+## Development
+
+```sh
+uv run pytest
+```
+
+## License
+
+[AGPL-3.0-only](LICENSE)
+
+## Android app
+
+A native player (`android/`) that streams from your NoTrackTunes server. It provides background playback, lock-screen and notification controls, and Bluetooth/headset buttons. The More tab opens the full web interface for tagging, downloads, settings and the rest.
+
+**Build** (JDK 21 + Android SDK, e.g. `brew install openjdk@21 android-commandlinetools`):
+
+```sh
+cd android
+JAVA_HOME=/opt/homebrew/opt/openjdk@21 ./gradlew assembleDebug
+adb install app/build/outputs/apk/debug/app-debug.apk   # or copy the APK to the phone and open it
+```
+
+**Connect the phone to your server.** The easiest safe way is [Tailscale](https://tailscale.com):
+
+1. Set an access token in `config.toml` (`api_token = "<16+ random characters>"`, e.g. `openssl rand -hex 24`).
+2. Run `tailscale serve --bg 8411` on the server machine. This gives you `https://<machine>.<tailnet>.ts.net` with a real certificate, and NoTrackTunes itself stays on 127.0.0.1.
+3. In the app, enter that address and the token.
+
+The app refuses plain `http://` to anything other than the phone itself. The token is encrypted with the Android Keystore and only ever sent to the server you entered. Play counts, scrobbles and the "resume where you left off" position are reported to the server, so handoff between laptop and phone works.

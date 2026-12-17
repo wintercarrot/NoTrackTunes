@@ -1,0 +1,27 @@
+services:
+  notracktunes:
+    build: .
+    ports:
+      - "127.0.0.1:8411:8411"   # expose beyond localhost only behind a TLS reverse proxy
+    environment:
+      # NTT_FEATURE_DOWNLOADS: "true"
+      # NTT_FEATURE_TAGGING: "true"
+      # NTT_FEATURE_RECOMMENDATIONS: "true"
+      # NTT_LISTENBRAINZ_USER: "yourname"
+      # NTT_FEATURE_SYNC: "true"
+      # NTT_DEVICE_NAME: "nas"
+      # NTT_SYNCTHING_URL: "https://syncthing:8384"   # non-localhost must be https
+      # NTT_SYNCTHING_API_KEY: "${NTT_SYNCTHING_API_KEY}"
+      # NTT_FEATURE_SCROBBLING: "true"
+      # NTT_LISTENBRAINZ_TOKEN: "${NTT_LISTENBRAINZ_TOKEN}"
+      NTT_API_TOKEN: "${NTT_API_TOKEN:?set NTT_API_TOKEN (e.g. openssl rand -hex 32)}"
+    volumes:
+      - /path/to/your/music:/music:ro   # read-only: the core never modifies files
+                                        # (drop ":ro" if you enable downloads, tagging or sync)
+      - ntt-data:/data
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+volumes:
+  ntt-data:

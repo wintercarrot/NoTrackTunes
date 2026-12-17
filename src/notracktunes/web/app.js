@@ -1,0 +1,888 @@
+// NoTrackTunes web UI. Vanilla JS, no external resources.
+// Security: untrusted tag text is only ever inserted via textContent, never innerHTML.
+"use strict";
+
+const $ = (sel) => document.querySelector(sel);
+const audio = $("#audio");
+const state = { queue: [], current: 0, view: "tracks", viewArg: null, list: [], playlists: [], features: {} };
+let dlPoll = null;
+
+// ---------- API ----------
+async function api(path, opts = {}) {
+  const res = await fetch("/api" + path, {
+    credentials: "same-origin",
+    headers: opts.body ? { "Content-Type": "application/json" } : {},
+    ...opts,
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  if (res.status === 401) { showLogin(); throw new Error("auth"); }
+  if (!res.ok) {
+    const text = await res.text();
+    let msg = text || res.statusText;
+    try { const d = JSON.parse(text).detail; if (typeof d === "string") msg = d; else if (d) msg = "Invalid request"; } catch {}
+    const err = new Error(msg); err.status = res.status;
+    throw err;
+  }
+  return res.status === 204 ? null : res.json();
+}
+
+// ---------- DOM helpers ----------
+function el(tag, props = {}, ...children) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === "class") e.className = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v);
+  }
+  for (const c of children) e.append(c instanceof Node ? c : document.createTextNode(c ?? ""));
+  return e;
+}
+const fmtTime = (s) => {
+  if (!isFinite(s) || s == null) return "";
+  s = Math.round(s);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+};
+
+// ---------- auth ----------
+function showLogin() { $("#login").hidden = false; $("#login-token").focus(); }
+$("#login-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await api("/session", { method: "POST", body: { token: $("#login-token").value } });
+    $("#login").hidden = true; $("#login-token").value = ""; $("#login-error").textContent = "";
+    boot();
+  } catch { $("#login-error").textContent = "Invalid token"; }
+});
+
+// ---------- views ----------
+async function show(view, arg = null) {
+  state.view = view; state.viewArg = arg;
+  document.querySelectorAll("#sidebar nav button").forEach((b) => {
+    b.classList.toggle("active", b.dataset.view === view && (b.dataset.arg ?? null) === (arg === null ? null : String(arg)));
+  });
+  const content = $("#content"), actions = $("#actions"), title = $("#view-title");
+  actions.replaceChildren(); title.textContent = "";
+  clearInterval(dlPoll); dlPoll = null;
+  if (view === "downloads") return showDownloads(arg);
+  if (view === "recs") return showRecs(arg);
+  if (view === "sync") return showSync();
+  if (view === "duplicates") return showDuplicates();
+  if (view === "trash") return showTrash();
+  if (view === "settings") return showSettings();
+  if (view === "taghistory") return showTagHistory();
+  const q = $("#search").value.trim();
+
+  if (q && ["artists", "albums", "genres"].includes(view)) view = "tracks";
+
+  if (view === "tracks") {
+    const params = new URLSearchParams();
+    if (q) params.set("q", q);
+    if (arg?.artist) params.set("artist", arg.artist);
+    if (arg?.album) params.set("album", arg.album);
+    if (arg?.genre) params.set("genre", arg.genre);
+    const tracks = await api("/tracks?" + params);
+    title.textContent = arg ? Object.values(arg).join(" — ") : (q ? `Results for “${q}”` : "All tracks");
+    renderTracks(tracks);
+  } else if (view === "artists") {
+    const artists = await api("/artists");
+    title.textContent = `${artists.length} artists`;
+    renderTiles(artists.map((a) => ({ label: a, onclick: () => show("tracks", { artist: a }) })));
+  } else if (view === "albums") {
+    const albums = await api("/albums");
+    title.textContent = `${albums.length} albums`;
+    renderTiles(albums.map((a) => ({
+      label: a.album, sub: [a.artist, a.year].filter(Boolean).join(" · "),
+      onclick: () => show("tracks", { album: a.album }),
+    })));
+  } else if (view === "genres") {
+    const genres = await api("/genres");
+    title.textContent = `${genres.length} genres`;
+    renderTiles(genres.map((g) => ({ label: g, onclick: () => show("tracks", { genre: g }) })));
+  } else if (view === "queue") {
+    title.textContent = "Play queue";
+    actions.append(el("button", { onclick: () => setQueue([], 0) }, "Clear queue"));
+    renderTracks(state.queue, { queueView: true });
+  } else if (view === "playlist") {
+    const p = await api(`/playlists/${arg}`);
+    title.textContent = p.name;
+    actions.append(
+      el("button", { onclick: async () => {
+        const name = prompt("Rename playlist", p.name);
+        if (name?.trim()) { await api(`/playlists/${arg}`, { method: "PATCH", body: { name } }); loadPlaylists(); show("playlist", arg); }
+      } }, "Rename"),
+      el("button", { onclick: async () => {
+        if (confirm(`Delete playlist “${p.name}”? (Your music files are not affected.)`)) {
+          await api(`/playlists/${arg}`, { method: "DELETE" }); loadPlaylists(); show("tracks");
+        }
+      } }, "Delete playlist"),
+    );
+    renderTracks(p.tracks, { playlistId: arg });
+  }
+}
+
+function renderTiles(items) {
+  const content = $("#content");
+  if (!items.length) return content.replaceChildren(el("p", { class: "empty" }, "Nothing here yet."));
+  content.replaceChildren(el("div", { class: "grid" },
+    ...items.map((i) => el("button", { class: "tile", onclick: i.onclick }, i.label, el("small", {}, i.sub ?? "")))));
+}
+
+function renderTracks(tracks, opts = {}) {
+  state.list = tracks;
+  const content = $("#content");
+  if (tracks.length) {
+    $("#actions").prepend(
+      el("button", { onclick: () => setQueue(tracks.map((t) => t.id), 0, true) }, "▶ Play all"),
+      el("button", { onclick: () => {
+        const ids = tracks.map((t) => t.id);
+        for (let i = ids.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [ids[i], ids[j]] = [ids[j], ids[i]]; }
+        setQueue(ids, 0, true);
+      } }, "🔀 Shuffle"),
+    );
+  }
+  if (!tracks.length) {
+    const msg = state.view === "tracks" && !$("#search").value
+      ? "Your library is empty. Configure a music folder and click “Rescan library”."
+      : "No tracks.";
+    return content.replaceChildren(el("p", { class: "empty" }, msg));
+  }
+  const playingId = state.queue[state.current]?.id;
+  const rows = tracks.map((t, i) => {
+    const tr = el("tr", { class: "track" + (t.id === playingId ? " playing" : "") },
+      el("td", { class: "num" }, String(t.track_no ?? "")),
+      el("td", {}, t.title ?? ""), el("td", {}, t.artist ?? ""), el("td", {}, t.album ?? ""),
+      el("td", { class: "num" }, fmtTime(t.duration)),
+      el("td", { class: "num" }, t.plays ? String(t.plays) : ""),
+      el("td", { class: "act" }, el("button", { title: "More", onclick: (e) => { e.stopPropagation(); trackMenu(e, t, i, opts); } }, "⋯")),
+    );
+    tr.addEventListener("dblclick", () => opts.queueView ? playIndex(i) : setQueue(tracks.map((x) => x.id), i, true));
+    return tr;
+  });
+  content.replaceChildren(el("table", {},
+    el("thead", {}, el("tr", {}, el("th", {}, "#"), el("th", {}, "Title"), el("th", {}, "Artist"),
+      el("th", {}, "Album"), el("th", {}, "Time"), el("th", { title: "Play count" }, "Plays"), el("th", {}))),
+    el("tbody", {}, ...rows)));
+}
+
+function trackMenu(ev, track, index, opts) {
+  document.querySelector(".menu")?.remove();
+  const close = () => menu.remove();
+  const item = (label, fn) => el("button", { onclick: async () => { close(); await fn(); } }, label);
+  const menu = el("div", { class: "menu" },
+    item("Play next", () => { const ids = state.queue.map((t) => t.id); ids.splice(state.current + 1, 0, track.id); setQueue(ids, state.current); }),
+    item("Add to queue", () => setQueue([...state.queue.map((t) => t.id), track.id], state.current)),
+    ...(state.features.tagging ? [item("Edit tags / MusicBrainz…", () => openTagger(track))] : []),
+    ...state.playlists.map((p) => item(`Add to “${p.name}”`, async () => { await api(`/playlists/${p.id}/tracks`, { method: "POST", body: { track_ids: [track.id] } }); loadPlaylists(); })),
+    ...(opts.playlistId ? [item("Remove from playlist", async () => {
+      const ids = state.list.map((t) => t.id); ids.splice(index, 1);
+      await api(`/playlists/${opts.playlistId}/tracks`, { method: "PUT", body: { track_ids: ids } }); loadPlaylists(); show("playlist", opts.playlistId);
+    })] : []),
+    ...(opts.queueView ? [item("Remove from queue", () => {
+      const ids = state.queue.map((t) => t.id); ids.splice(index, 1);
+      setQueue(ids, index < state.current ? state.current - 1 : state.current);
+    })] : []),
+  );
+  menu.style.left = Math.min(ev.clientX, innerWidth - 200) + "px";
+  menu.style.top = Math.min(ev.clientY, innerHeight - 40 * menu.childElementCount) + "px";
+  document.body.append(menu);
+  setTimeout(() => document.addEventListener("click", close, { once: true }));
+}
+
+// ---------- downloads (only shown when the feature is enabled) ----------
+async function showDownloads(arg) {
+  $("#view-title").textContent = "Downloads";
+  const providers = await api("/downloads/providers");
+  const select = el("select", {}, ...providers.map((p) =>
+    el("option", { value: p.name, ...(p.available ? {} : { disabled: "" }) }, p.label + (p.available ? "" : " (not installed)"))));
+  const input = el("input", { type: "search", placeholder: "Search for a song to download…", autocomplete: "off" });
+  const results = el("div"), jobs = el("div");
+  const form = el("form", { class: "dl-form", onsubmit: async (e) => {
+    e.preventDefault();
+    if (!input.value.trim()) return;
+    results.replaceChildren(el("p", { class: "empty" }, "Searching…"));
+    try {
+      const rs = await api(`/downloads/search?${new URLSearchParams({ provider: select.value, q: input.value })}`);
+      if (!rs.length) return results.replaceChildren(el("p", { class: "empty" }, "No results."));
+      results.replaceChildren(el("table", {}, el("tbody", {}, ...rs.map((r) => el("tr", { class: "track" },
+        el("td", {}, r.title), el("td", {}, r.artist ?? ""), el("td", { class: "num" }, fmtTime(r.duration)),
+        el("td", { class: "act" }, el("button", { class: "show", onclick: async (ev) => {
+          ev.target.disabled = true;
+          try {
+            await api("/downloads", { method: "POST", body: r });
+          } catch (err) {
+            if (err.status !== 409 || !confirm(err.message + "\n\nDownload anyway?")) {
+              ev.target.disabled = false; ev.target.textContent = err.status === 409 ? "Skipped" : "Failed"; return;
+            }
+            await api("/downloads", { method: "POST", body: { ...r, force: true } });
+          }
+          ev.target.textContent = "Queued"; loadJobs();
+        } }, "⬇ Download")))))));
+    } catch (err) { results.replaceChildren(el("p", { class: "error" }, "Search failed: " + err.message)); }
+  } }, select, input, el("button", { type: "submit" }, "Search"));
+
+  async function loadJobs() {
+    const list = await api("/downloads");
+    if (!list.length) return jobs.replaceChildren();
+    const anyNew = list.some((j) => j.status === "done" && !state.seenJobs?.has(j.id));
+    state.seenJobs = new Set(list.filter((j) => j.status === "done").map((j) => j.id));
+    if (anyNew) loadStats();
+    jobs.replaceChildren(
+      el("h4", {}, "Jobs ", el("button", { class: "small", onclick: async () => { await api("/downloads/clear", { method: "POST" }); loadJobs(); } }, "Clear finished")),
+      el("table", {}, el("tbody", {}, ...list.map((j) => el("tr", {},
+        el("td", {}, j.result.title), el("td", {}, j.result.artist ?? ""),
+        el("td", { class: "status-" + j.status }, j.status),
+        el("td", { class: "wrap" }, j.error ?? ""),
+        el("td", { class: "act" },
+          j.status === "queued" ? el("button", { class: "show", onclick: async () => { await api(`/downloads/${j.id}`, { method: "DELETE" }); loadJobs(); } }, "Cancel")
+          : j.status === "done" && j.track_ids.length ? el("button", { class: "show", onclick: async () => {
+              const ids = state.queue.map((t) => t.id); setQueue([...ids, ...j.track_ids], state.current); } }, "+ Queue")
+          : ""))))));
+  }
+  $("#content").replaceChildren(form, results, jobs);
+  input.focus();
+  if (arg?.q) { input.value = arg.q; form.requestSubmit(); }
+  await loadJobs();
+  dlPoll = setInterval(() => loadJobs().catch(() => {}), 2000);
+}
+
+// ---------- tagging (only shown when the feature is enabled) ----------
+const FIELD_LABELS = {
+  title: "Title", artist: "Artist", album: "Album", albumartist: "Album artist", date: "Date",
+  tracknumber: "Track #", discnumber: "Disc #", musicbrainz_trackid: "MB recording ID",
+  musicbrainz_albumid: "MB release ID", musicbrainz_artistid: "MB artist ID",
+};
+
+async function openTagger(track) {
+  const card = $("#tagger-card");
+  const close = () => { $("#tagger").hidden = true; card.replaceChildren(); };
+  const cur = await api(`/tagging/tracks/${track.id}`);
+  const tags = cur.tags;
+  const qTitle = el("input", { type: "text", value: tags.title ?? track.title ?? "", placeholder: "Title" });
+  const qArtist = el("input", { type: "text", value: tags.artist ?? "", placeholder: "Artist" });
+  const qAlbum = el("input", { type: "text", value: tags.album ?? "", placeholder: "Album (optional)" });
+  const candBox = el("div"), diffBox = el("div"), msg = el("p", { class: "hint" });
+
+  function renderDiff(proposed, source) {
+    const rows = cur.writable.map((f) => {
+      const old = tags[f] ?? null, val = proposed[f] ?? old ?? "";
+      const input = el("input", { type: "text", value: val });
+      // Safe default: only pre-select fields that are empty now and would get a value.
+      const box = el("input", { type: "checkbox", ...((old === null && proposed[f]) ? { checked: "" } : {}) });
+      const tr = el("tr", { class: old !== null && proposed[f] != null && proposed[f] !== old ? "changed" : "" },
+        el("td", {}, FIELD_LABELS[f] ?? f), el("td", {}, old ?? "—"), el("td", {}, input), el("td", {}, box));
+      input.addEventListener("input", () => { box.checked = input.value !== (old ?? ""); });
+      return { f, input, box, tr };
+    });
+    const apply = el("button", { class: "primary", onclick: async () => {
+      const values = {};
+      for (const r of rows) if (r.box.checked) values[r.f] = r.input.value.trim() === "" ? null : r.input.value.trim();
+      if (!Object.keys(values).length) { msg.textContent = "Tick at least one field to write."; return; }
+      const overwrites = Object.keys(values).filter((f) => tags[f] != null);
+      if (overwrites.length && !confirm(`This replaces existing values for: ${overwrites.map((f) => FIELD_LABELS[f] ?? f).join(", ")}.\nYou can revert it from Tag history. Continue?`)) return;
+      try {
+        const r = await api(`/tagging/tracks/${track.id}/apply`, { method: "POST", body: { values, source } });
+        close();
+        if (r.history_id) show(state.view, state.viewArg);
+      } catch (err) { msg.textContent = "Could not write tags: " + err.message; }
+    } }, "Write selected tags to file");
+    diffBox.replaceChildren(
+      el("table", { class: "diff" }, el("thead", {}, el("tr", {}, el("th", {}, "Field"), el("th", {}, "Current"), el("th", {}, "New"), el("th", {}, "Write"))),
+        el("tbody", {}, ...rows.map((r) => r.tr))),
+      el("p", { class: "hint" }, "Only ticked fields are written. Fields that already have a value are unticked by default. Every change can be reverted."),
+      el("div", { class: "row" }, apply));
+  }
+
+  async function search() {
+    candBox.replaceChildren(el("p", { class: "hint" }, "Searching MusicBrainz…"));
+    diffBox.replaceChildren();
+    try {
+      const r = await api(`/tagging/tracks/${track.id}/lookup`, { method: "POST",
+        body: { title: qTitle.value, artist: qArtist.value, album: qAlbum.value } });
+      if (!r.candidates.length) return candBox.replaceChildren(el("p", { class: "hint" }, "No matches. Try editing the search fields."));
+      const buttons = r.candidates.map((c) => {
+        const b = el("button", { class: "cand", onclick: () => {
+          buttons.forEach((x) => x.classList.remove("selected")); b.classList.add("selected"); renderDiff(c.tags, "musicbrainz");
+        } }, `${c.tags.title ?? "?"} — ${c.tags.artist ?? "?"} `,
+          el("small", {}, `${c.label ?? "no release"} · match ${c.score ?? "?"}% · ${Object.keys(c.changes).length} change(s)`));
+        return b;
+      });
+      candBox.replaceChildren(...buttons);
+    } catch (err) { candBox.replaceChildren(el("p", { class: "error" }, err.message)); }
+  }
+
+  const history = await api(`/tagging/history?track_id=${track.id}`);
+  card.replaceChildren(
+    el("div", { class: "row" }, el("h2", {}, "Edit tags"), el("span", { class: "hint" }, track.title ?? ""),
+      el("button", { onclick: close }, "Close")),
+    el("p", { class: "hint" }, "🌐 Searching sends the title, artist and album below to musicbrainz.org. Nothing else is sent."),
+    el("div", { class: "row" }, qTitle, qArtist, qAlbum, el("button", { onclick: search }, "Search MusicBrainz"),
+      el("button", { onclick: () => { candBox.replaceChildren(); renderDiff({}, "manual"); } }, "Edit manually")),
+    candBox, diffBox, msg,
+    ...(history.length ? [el("h4", {}, "History for this track"), historyTable(history, () => { close(); openTagger(track); })] : []));
+  $("#tagger").hidden = false;
+}
+
+function historyTable(list, onChange) {
+  return el("table", {}, el("tbody", {}, ...list.map((h) => el("tr", {},
+    el("td", {}, new Date(h.applied_at * 1000).toLocaleString()),
+    el("td", {}, `${h.track_title ?? ""}${h.track_artist ? " — " + h.track_artist : ""}`),
+    el("td", { class: "wrap" }, Object.entries(h.new_values).map(([f, v]) => `${FIELD_LABELS[f] ?? f}: ${h.old_values[f] ?? "—"} → ${v ?? "—"}`).join("; ")),
+    el("td", {}, h.source),
+    el("td", { class: "act" }, h.reverted_at ? "reverted" : el("button", { class: "show", onclick: async () => {
+      try { await api(`/tagging/history/${h.id}/revert`, { method: "POST", body: {} }); }
+      catch (err) {
+        if (!confirm(err.message + "\n\nRevert anyway?")) return;
+        await api(`/tagging/history/${h.id}/revert`, { method: "POST", body: { force: true } });
+      }
+      onChange();
+    } }, "Revert"))))));
+}
+
+async function showTagHistory() {
+  $("#view-title").textContent = "Tag history";
+  const list = await api("/tagging/history");
+  $("#content").replaceChildren(list.length ? historyTable(list, () => showTagHistory())
+    : el("p", { class: "empty" }, "No tag changes yet. Use “Edit tags” from a track’s ⋯ menu."));
+}
+$("#tagger").addEventListener("click", (e) => { if (e.target.id === "tagger") { $("#tagger").hidden = true; } });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("#tagger").hidden = true; });
+
+// ---------- scrobbling (only active when the feature is enabled) ----------
+// Counts real listening time (seeking doesn't count) and reports once the
+// ListenBrainz threshold is reached: half the track or 4 minutes.
+const listen = { track: null, played: 0, last: null, startedAt: 0, sent: false };
+function startListen(t) {
+  Object.assign(listen, { track: t, played: 0, last: null, startedAt: Date.now() / 1000, sent: false });
+  if (state.features.scrobbling) api("/listens/now-playing", { method: "POST", body: { track_id: t.id } }).catch(() => {});
+}
+audio.addEventListener("timeupdate", () => {
+  if (!listen.track || audio.paused) { listen.last = null; return; }
+  const now = audio.currentTime;
+  if (listen.last !== null) {
+    const delta = now - listen.last;
+    if (delta > 0 && delta < 2) listen.played += delta;  // ignore seeks
+  }
+  listen.last = now;
+  const dur = listen.track.duration || audio.duration;
+  const threshold = dur ? Math.min(240, dur / 2) : 240;
+  if (!listen.sent && listen.played >= threshold) {
+    listen.sent = true;
+    const t = listen.track;
+    t.plays = (t.plays ?? 0) + 1;  // local play count (stays on this device unless sync is on)
+    api("/plays", { method: "POST", body: { track_id: t.id } }).catch(() => {});
+    if (state.features.scrobbling) {
+      api("/listens", { method: "POST", body: { track_id: t.id, played_seconds: listen.played, started_at: listen.startedAt } })
+        .then(() => setTimeout(loadScrobbleStatus, 3000)).catch(() => {});
+    }
+  }
+});
+audio.addEventListener("seeking", () => { listen.last = null; });
+async function loadScrobbleStatus() {
+  try {
+    const s = await api("/listens/status");
+    const box = $("#lb-status");
+    if (s.auth_failed || (s.last_error && s.pending)) {
+      box.textContent = `⚠ ListenBrainz: ${s.last_error ?? "problem"}${s.pending ? ` (${s.pending} listens waiting)` : ""}`;
+    } else {
+      box.textContent = `🎧 Scrobbling${s.user ? " as " + s.user : ""}${s.pending ? ` · ${s.pending} waiting` : ""}`;
+    }
+  } catch {}
+}
+
+// ---------- recommendations (only shown when the feature is enabled) ----------
+async function showRecs(arg) {
+  const content = $("#content");
+  content.replaceChildren(el("p", { class: "empty" }, "Loading from ListenBrainz…"));
+  try {
+    if (!arg) {
+      const r = await api("/recommendations/playlists");
+      $("#view-title").textContent = `Created for ${r.user}`;
+      if (!r.playlists.length) return content.replaceChildren(el("p", { class: "empty" },
+        "No playlists yet. ListenBrainz builds them weekly once you have enough listens."));
+      return content.replaceChildren(el("div", { class: "grid" }, ...r.playlists.map((p) =>
+        el("button", { class: "tile", onclick: () => show("recs", p.id) }, p.title, el("small", {}, p.date ? new Date(p.date).toLocaleDateString() : "")))));
+    }
+    const p = await api(`/recommendations/playlists/${encodeURIComponent(arg)}`);
+    $("#view-title").textContent = p.title;
+    const local = p.tracks.filter((t) => t.local).map((t) => t.local);
+    $("#actions").replaceChildren(
+      el("button", { onclick: () => show("recs") }, "← All playlists"),
+      ...(local.length ? [el("button", { onclick: () => setQueue(local.map((t) => t.id), 0, true) }, `▶ Play ${local.length} in your library`)] : []),
+      ...(local.length ? [el("button", { onclick: async () => {
+        const name = p.title.slice(0, 200);
+        const pl = await api("/playlists", { method: "POST", body: { name } });
+        await api(`/playlists/${pl.id}/tracks`, { method: "PUT", body: { track_ids: local.map((t) => t.id) } });
+        loadPlaylists();
+      } }, "Save as playlist")] : []),
+    );
+    content.replaceChildren(
+      el("p", { class: "hint" }, `${local.length} of ${p.tracks.length} tracks are in your library.`),
+      el("table", {}, el("tbody", {}, ...p.tracks.map((t) => el("tr", { class: "track" },
+        el("td", {}, t.title ?? ""), el("td", {}, t.artist ?? ""), el("td", {}, t.album ?? ""),
+        el("td", { class: "act" }, t.local
+          ? el("button", { class: "show", onclick: () => setQueue([t.local.id], 0, true) }, "▶ Play")
+          : state.features.downloads
+            ? el("button", { class: "show", onclick: () => show("downloads", { q: `${t.artist ?? ""} ${t.title ?? ""}`.trim() }) }, "⬇ Find")
+            : el("span", { class: "hint" }, "not in library")))))));
+  } catch (err) { content.replaceChildren(el("p", { class: "error" }, err.message)); }
+}
+
+// ---------- sync (only shown when the feature is enabled) ----------
+const ago = (ts) => {
+  if (!ts) return "never";
+  const s = Math.max(0, Date.now() / 1000 - ts);
+  if (s < 90) return "just now";
+  if (s < 5400) return `${Math.round(s / 60)} min ago`;
+  if (s < 129600) return `${Math.round(s / 3600)} h ago`;
+  return `${Math.round(s / 86400)} days ago`;
+};
+async function showSync() {
+  $("#view-title").textContent = "Sync";
+  const s = await api("/sync/status");
+  const st = s.syncthing;
+  $("#actions").replaceChildren(el("button", { onclick: async (e) => {
+    e.target.disabled = true; e.target.textContent = "Syncing…";
+    try { const r = await api("/sync/now", { method: "POST" }); if (r.merged) { await loadPlaylists(); } }
+    finally { showSync(); }
+  } }, "⟳ Sync now"));
+  const devices = el("table", {}, el("tbody", {}, ...s.devices.map((d) => el("tr", {},
+    el("td", {}, (d.this ? "💻 " : "") + (d.name ?? d.id.slice(0, 8)) + (d.this ? " (this device)" : "")),
+    el("td", { class: "hint" }, d.this ? "" : "last seen " + ago(d.last_seen))))));
+  let stBox;
+  if (!st || !st.configured) {
+    stBox = el("p", { class: "hint" }, "Syncthing API not configured. Files still sync if Syncthing runs; set NTT_SYNCTHING_API_KEY to see status here and get automatic rescans.");
+  } else if (!st.reachable) {
+    stBox = el("p", { class: "error" }, "Syncthing: " + (st.error ?? "not reachable"));
+  } else {
+    stBox = el("div", {},
+      el("table", {}, el("tbody", {}, ...st.devices.map((d) => el("tr", {},
+        el("td", {}, d.name), el("td", { class: d.connected ? "status-done" : "hint" }, d.connected ? "connected" : "offline"))))),
+      el("h4", {}, "Folders"),
+      el("table", {}, el("tbody", {}, ...st.folders.map((f) => el("tr", {},
+        el("td", {}, f.path),
+        f.shared
+          ? el("td", { class: f.state === "idle" && !f.need_files ? "status-done" : "status-running" },
+              f.state === "idle" && !f.need_files ? "up to date" : `${f.state}${f.need_files ? `, ${f.need_files} files to go` : ""}`)
+          : el("td", { class: "error" }, "not shared in Syncthing"),
+        el("td", { class: "hint" }, f.shared ? (f.devices.length ? "with " + f.devices.join(", ") : "not shared with any device") : ""))))));
+  }
+  $("#content").replaceChildren(
+    el("p", { class: "hint" }, "Playlists, the play queue and play counts sync through a hidden folder in your library, carried by Syncthing over its encrypted connections. No NoTrackTunes server or account is involved."),
+    el("h4", {}, "Devices sharing this library"), devices,
+    el("p", { class: "hint" }, `State folder: ${s.sync_dir}${s.sync_dir_exists ? "" : " (not created yet)"} · last merge ${ago(s.last_merge)}`),
+    ...(s.last_error ? [el("p", { class: "error" }, s.last_error)] : []),
+    el("h4", {}, "Syncthing (file sync)"), stBox);
+}
+
+// ---------- duplicates & trash ----------
+const fmtSize = (b) => b > 1e9 ? (b / 1e9).toFixed(1) + " GB" : (b / 1e6).toFixed(1) + " MB";
+async function showDuplicates() {
+  $("#view-title").textContent = "Duplicates";
+  $("#actions").replaceChildren(el("button", { onclick: () => show("trash") }, "🗑 Trash"));
+  const groups = await api("/duplicates");
+  if (!groups.length) return $("#content").replaceChildren(el("p", { class: "empty" }, "No duplicates found. 🎉"));
+  const boxes = groups.map((g) => {
+    const name = "keep-" + g.sig.slice(0, 12);
+    const rows = g.tracks.map((t) => {
+      const kbps = t.duration ? Math.round((t.size * 8) / t.duration / 1000) : null;
+      return el("tr", {},
+        el("td", {}, el("input", { type: "radio", name, value: String(t.id), ...(t.id === g.keep ? { checked: "" } : {}) })),
+        el("td", { class: "wrap" }, t.relpath),
+        el("td", {}, (t.format ?? "").toUpperCase() + (t.lossless ? " · lossless" : "")),
+        el("td", { class: "num" }, kbps ? `${kbps} kbps` : ""),
+        el("td", { class: "num" }, fmtTime(t.duration)),
+        el("td", { class: "num" }, fmtSize(t.size ?? 0)),
+        el("td", { class: "num", title: "Plays" }, t.plays ? `▶ ${t.plays}` : ""));
+    });
+    const box = el("div", { class: "card dupe" },
+      el("strong", {}, `${g.tracks[0].title ?? "?"} — ${g.tracks[0].artist ?? "?"}`),
+      el("table", { class: "diff" }, el("tbody", {}, ...rows)),
+      el("div", { class: "row" },
+        el("button", { class: "primary", onclick: async () => {
+          const keep = Number(box.querySelector("input:checked").value);
+          const others = g.tracks.filter((t) => t.id !== keep).map((t) => t.id);
+          await api("/trash", { method: "POST", body: { ids: others } });
+          box.remove(); loadStats();
+        } }, "Keep selected, move others to trash"),
+        el("button", { onclick: async () => {
+          await api("/duplicates/ignore", { method: "POST", body: { ids: g.tracks.map((t) => t.id) } }); box.remove();
+        } }, "Not duplicates")));
+    return box;
+  });
+  $("#content").replaceChildren(
+    el("p", { class: "hint" }, `${groups.length} possible duplicate groups. The suggested copy to keep is pre-selected (lossless first, then higher bitrate, then better tags). Trashed files can be restored. With Syncthing, they're removed from your other devices too.`),
+    ...boxes);
+}
+async function showTrash() {
+  $("#view-title").textContent = "Trash";
+  const items = await api("/trash");
+  $("#actions").replaceChildren(
+    el("button", { onclick: () => show("duplicates") }, "← Duplicates"),
+    ...(items.length ? [el("button", { onclick: async () => {
+      if (!confirm(`Permanently delete ${items.length} file(s)? This cannot be undone.`)) return;
+      await api("/trash", { method: "DELETE" }); showTrash();
+    } }, "Empty trash permanently")] : []));
+  if (!items.length) return $("#content").replaceChildren(el("p", { class: "empty" }, "Trash is empty."));
+  $("#content").replaceChildren(el("table", {}, el("tbody", {}, ...items.map((t) => el("tr", {},
+    el("td", {}, t.title ?? ""), el("td", {}, t.artist ?? ""), el("td", { class: "wrap hint" }, t.relpath),
+    el("td", { class: "hint" }, new Date(t.trashed_at * 1000).toLocaleString()),
+    el("td", { class: "act" }, t.available ? el("button", { class: "show", onclick: async () => {
+      await api(`/trash/${t.id}/restore`, { method: "POST" }); loadStats(); showTrash();
+    } }, "Restore") : "missing"))))));
+}
+
+// ---------- live: remote control, transfer, handoff ----------
+const live = { ws: null, me: null, players: [], target: null, retry: 1000 };
+const defaultName = () => {
+  const ua = navigator.userAgent;
+  const browser = /Firefox/.test(ua) ? "Firefox" : /Edg/.test(ua) ? "Edge" : /Chrome/.test(ua) ? "Chrome" : /Safari/.test(ua) ? "Safari" : "Browser";
+  const os = /iPhone|iPad/.test(ua) ? "iOS" : /Android/.test(ua) ? "Android" : /Mac/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : /Linux/.test(ua) ? "Linux" : "";
+  return `${browser}${os ? " on " + os : ""}`;
+};
+const playerName = () => localStorage.getItem("playerName") || defaultName();
+
+function connectLive() {
+  const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/live?name=${encodeURIComponent(playerName())}`);
+  live.ws = ws;
+  ws.onopen = () => { live.retry = 1000; reportState(); };
+  ws.onmessage = (ev) => {
+    let m; try { m = JSON.parse(ev.data); } catch { return; }
+    if (m.type === "welcome") live.me = m.player_id;
+    else if (m.type === "players") { live.players = m.players; if (live.target && !live.players.some((p) => p.id === live.target)) live.target = null; renderOutput(); }
+    else if (m.type === "command") handleCommand(m);
+  };
+  ws.onclose = () => { live.ws = null; setTimeout(connectLive, live.retry); live.retry = Math.min(live.retry * 2, 30000); };
+}
+const send = (obj) => { if (live.ws?.readyState === 1) live.ws.send(JSON.stringify(obj)); };
+const sendCmd = (action, extra = {}) => send({ type: "command", target: live.target, action, ...extra });
+const remoteState = () => live.players.find((p) => p.id === live.target)?.state;
+
+function localState() {
+  const t = state.queue[state.current];
+  return { track_id: t?.id, title: t?.title, artist: t?.artist, album: t?.album, position: audio.currentTime || 0,
+           duration: audio.duration || t?.duration || 0, paused: audio.paused, volume: audio.volume, queue_index: state.current };
+}
+let lastReport = 0, lastSave = 0;
+function reportState(force = true) {
+  const now = Date.now();
+  if (!force && now - lastReport < 2000) return;
+  lastReport = now;
+  send({ type: "state", state: localState() });
+  const t = state.queue[state.current];
+  // Save the position for handoff (every 10 s while playing, and on pause).
+  if (t && (force || now - lastSave > 10000)) {
+    lastSave = now;
+    api("/queue/position", { method: "PUT", body: { queue_index: state.current, position: audio.currentTime || 0, track_id: t.id } }).catch(() => {});
+  }
+}
+["play", "pause", "seeked", "volumechange", "loadedmetadata"].forEach((ev) => audio.addEventListener(ev, () => reportState(true)));
+audio.addEventListener("timeupdate", () => reportState(false));
+
+async function handleCommand(c) {
+  switch (c.action) {
+    case "play": audio.src ? audio.play().catch(() => {}) : playIndex(state.current); break;
+    case "pause": audio.pause(); break;
+    case "toggle": togglePlay(); break;
+    case "next": next(); break;
+    case "prev": prev(); break;
+    case "seek": audio.currentTime = c.position ?? 0; break;
+    case "volume": audio.volume = c.volume ?? 1; $("#volume").value = audio.volume; break;
+    case "load": {
+      const q = await api("/queue");  // the queue is shared on the server
+      state.queue = q.tracks;
+      playIndex(c.queue_index, c.position ?? 0, c.autoplay !== false);
+      break;
+    }
+  }
+}
+
+function renderOutput() {
+  const btn = $("#output");
+  const target = live.players.find((p) => p.id === live.target);
+  btn.classList.toggle("remote", !!target);
+  btn.textContent = target ? `📡 ${target.name}` : "🔊 This browser";
+  if (target) {
+    const st = target.state ?? {};
+    const pos = (st.position ?? 0) + (!st.paused && st.updated ? Date.now() / 1000 - st.updated : 0);
+    $("#np-title").textContent = st.title ?? (st.error ? "⚠ " + st.error : "Nothing playing");
+    $("#np-artist").textContent = [st.artist, `on ${target.name}`].filter(Boolean).join(" — ");
+    $("#play").textContent = st.paused ? "▶" : "⏸";
+    $("#time-cur").textContent = fmtTime(pos) || "0:00";
+    $("#time-total").textContent = fmtTime(st.duration) || "0:00";
+    if (st.duration) $("#progress").value = (pos / st.duration) * 1000;
+    if (st.volume != null) $("#volume").value = st.volume;
+  }
+}
+setInterval(() => { if (live.target) renderOutput(); }, 1000);
+
+$("#output").addEventListener("click", (ev) => {
+  ev.stopPropagation();
+  document.querySelector(".menu")?.remove();
+  const close = () => menu.remove();
+  const others = live.players.filter((p) => p.id !== live.me);
+  const describe = (p) => p.state?.error ? "⚠ " + p.state.error : p.state?.title ? `${p.state.paused ? "paused" : "playing"}: ${p.state.title}` : "idle";
+  const item = (label, sub, fn, sel = false) => el("button", { class: sel ? "sel" : "", onclick: () => { close(); fn(); } }, label, el("small", {}, sub ?? ""));
+  const backToMe = () => {
+    live.target = null; renderOutput();
+    const t = state.queue[state.current];
+    $("#np-title").textContent = t?.title ?? "Nothing playing"; $("#np-artist").textContent = t?.artist ?? "";
+    $("#play").textContent = audio.paused ? "▶" : "⏸"; $("#volume").value = audio.volume;
+  };
+  const menu = el("div", { class: "menu" },
+    el("small", {}, "Control"),
+    item("🔊 This browser", playerName(), backToMe, !live.target),
+    ...others.map((p) => item(`${p.kind === "multiroom" ? "🏠" : "📡"} ${p.name}`, describe(p), () => { live.target = p.id; renderOutput(); }, live.target === p.id)),
+    ...(others.length ? [el("hr"), el("small", {}, "Move playback")] : []),
+    ...others.filter(() => !audio.paused).map((p) => item(`→ to ${p.name}`, "continue there at the same position",
+      () => { send({ type: "transfer", source: live.me, target: p.id }); live.target = p.id; renderOutput(); })),
+    ...others.filter((p) => p.state && !p.state.paused).map((p) => item(`← from ${p.name} to here`, "continue in this browser",
+      () => { send({ type: "transfer", source: p.id, target: live.me }); backToMe(); })),
+    el("hr"),
+    item("✎ Rename this browser", playerName(), () => {
+      const n = prompt("Name for this browser (shown on your other devices)", playerName());
+      if (n?.trim()) { localStorage.setItem("playerName", n.trim().slice(0, 60)); send({ type: "rename", name: n.trim() }); }
+    }),
+  );
+  if (!others.length) menu.insertBefore(el("small", {}, "Open NoTrackTunes on another device to control it from here."), menu.children[2]);
+  const r = ev.currentTarget.getBoundingClientRect();
+  menu.style.right = Math.max(8, innerWidth - r.right) + "px";
+  menu.style.bottom = (innerHeight - r.top + 6) + "px";
+  document.body.append(menu);
+  setTimeout(() => document.addEventListener("click", close, { once: true }));
+});
+
+function offerResume(pos) {
+  if (!pos || !state.queue[pos.queue_index] || pos.position < 5) return;
+  const t = state.queue[pos.queue_index];
+  const b = $("#resume");
+  b.textContent = `⏯ Resume “${t.title}” at ${fmtTime(pos.position)}${pos.device ? ` (from ${pos.device})` : ""}`;
+  b.hidden = false;
+  b.onclick = () => playIndex(pos.queue_index, pos.position);
+}
+
+// ---------- settings ----------
+const FEATURE_INFO = {
+  downloads: ["Downloads", "Search and download music with yt-dlp.", "Sends your search queries (and your IP) to YouTube."],
+  tagging: ["Tagging", "Look up and fix tags with MusicBrainz, with preview and undo.", "Sends the title/artist/album you search for to musicbrainz.org, only when you click Search."],
+  recommendations: ["Recommendations", "Your ListenBrainz “Created for you” playlists.", "Sends only your public ListenBrainz username."],
+  scrobbling: ["Scrobbling", "Send what you listen to to your ListenBrainz profile.", "Sends the tracks you play to listenbrainz.org."],
+  sync: ["Sync between devices", "Sync playlists, queue, play counts and playback position via Syncthing.", "Stays between your own devices (Syncthing's encrypted connections). No server or account."],
+  multiroom: ["Multi-room", "Play in sync on your Snapcast speakers.", "Streams audio to your local Snapcast server only."],
+};
+
+async function showSettings(banner) {
+  $("#view-title").textContent = "Settings";
+  const st = await api("/settings");
+  const v = st.values, locked = st.locked;
+  const inputs = {}, secretInputs = {}, featureBoxes = {};
+  const lockNote = (k) => locked[k] ? el("span", { class: "locked" }, ` 🔒 set by ${locked[k]}`) : "";
+  const text = (k, label, placeholder = "", type = "text") => {
+    const i = el("input", { type, placeholder, value: v[k] ?? "", ...(locked[k] ? { disabled: "" } : {}) });
+    inputs[k] = i;
+    return el("div", {}, el("label", {}, label, lockNote(k)), i);
+  };
+  const secret = (k, label, hint) => {
+    const i = el("input", { type: "password", autocomplete: "off",
+      placeholder: st.secrets_set[k] ? "•••••• saved (leave empty to keep)" : hint, ...(locked[k] ? { disabled: "" } : {}) });
+    secretInputs[k] = i;
+    const clear = st.secrets_set[k] && !locked[k]
+      ? el("button", { class: "small", onclick: (e) => { e.preventDefault(); i.dataset.clear = "1"; i.placeholder = "will be removed on save"; } }, "Remove") : "";
+    return el("div", {}, el("label", {}, label, lockNote(k), " ", clear), i);
+  };
+  const libs = el("textarea", { placeholder: "/Users/you/Music", ...(locked.library_paths ? { disabled: "" } : {}) });
+  libs.value = (v.library_paths ?? []).join("\n");
+
+  const extras = {
+    downloads: [text("download_path", "Download folder (optional, must be inside a music folder; default: the first one)")],
+    recommendations: [text("listenbrainz_user", "ListenBrainz username")],
+    scrobbling: [secret("listenbrainz_token", "ListenBrainz token", "from listenbrainz.org/settings")],
+    sync: [text("device_name", "Name of this device", "e.g. laptop"),
+           secret("syncthing_api_key", "Syncthing API key (optional: status + automatic rescans)", "Syncthing → Actions → Settings → API Key"),
+           text("syncthing_url", "Syncthing address", "http://127.0.0.1:8384")],
+    multiroom: [text("snapcast_host", "Snapcast server host", "127.0.0.1"), text("snapcast_port", "Snapcast TCP source port", "4953", "number")],
+  };
+  const toggles = Object.entries(FEATURE_INFO).map(([f, [title, what, sends]]) => {
+    const box = el("input", { type: "checkbox", id: "feat-" + f, ...(st.features[f] || st.effective_features[f] ? { checked: "" } : {}),
+                              ...(locked["features." + f] ? { disabled: "" } : {}) });
+    featureBoxes[f] = box;
+    const more = el("div", {}, ...(extras[f] ?? []));
+    const sync = () => { more.hidden = !box.checked; };
+    box.addEventListener("change", sync); sync();
+    return el("div", { class: "toggle" }, box,
+      el("div", { class: "t-body" }, el("label", { for: "feat-" + f }, el("strong", {}, title)), lockNote("features." + f),
+        el("div", { class: "hint" }, what), el("div", { class: "hint" }, "🌐 " + sends), more));
+  });
+
+  const msg = el("span", { class: "hint" });
+  const save = el("button", { class: "primary", onclick: async () => {
+    const values = {};
+    if (!locked.library_paths) values.library_paths = libs.value.split("\n").map((x) => x.trim()).filter(Boolean);
+    for (const [k, i] of Object.entries(inputs)) if (!locked[k]) values[k] = i.value.trim() || null;
+    if (values.snapcast_port != null) values.snapcast_port = Number(values.snapcast_port);
+    for (const [k, i] of Object.entries(secretInputs)) {
+      if (locked[k]) continue;
+      if (i.dataset.clear) values[k] = null; else if (i.value.trim()) values[k] = i.value.trim();
+    }
+    const features = {};
+    for (const [f, b] of Object.entries(featureBoxes)) if (!locked["features." + f]) features[f] = b.checked;
+    save.disabled = true; msg.className = "hint"; msg.textContent = "Saving…";
+    try {
+      const r = await api("/settings", { method: "PUT", body: { values, features } });
+      if (!r.restarting) { msg.textContent = "Saved. Restart NoTrackTunes to apply."; save.disabled = false; return; }
+      msg.textContent = "Saved. Restarting…";
+      await waitForRestart();
+      location.reload();
+    } catch (err) { msg.className = "error"; msg.textContent = err.message; save.disabled = false; }
+  } }, "Save & apply");
+
+  $("#content").replaceChildren(el("div", { class: "settings" },
+    ...(banner ? [el("div", { class: "banner" }, banner)] : []),
+    el("section", {}, el("h4", {}, "Music folders"),
+      el("div", { class: "hint" }, "One folder per line. NoTrackTunes only reads these (except when you use tagging, downloads or the duplicate trash)."),
+      el("label", {}, "Folders", lockNote("library_paths")), libs),
+    el("section", {}, el("h4", {}, "Features"),
+      el("div", { class: "hint" }, "Everything is off by default. With all of these off, NoTrackTunes makes no internet connections at all."),
+      ...toggles),
+    el("div", { class: "savebar" }, save, msg),
+    el("p", { class: "hint" }, `Saved to ${st.config_path}. Network access (host, port, access token, TLS) can only be changed in that file, for safety.`)));
+}
+
+async function waitForRestart() {
+  await new Promise((r) => setTimeout(r, 1500));
+  for (let i = 0; i < 40; i++) {
+    try { const r = await fetch("/api/status", { cache: "no-store" }); if (r.ok) return; } catch {}
+    await new Promise((r) => setTimeout(r, 500));
+  }
+}
+
+// ---------- playlists ----------
+async function loadPlaylists() {
+  state.playlists = await api("/playlists");
+  $("#playlists").replaceChildren(...state.playlists.map((p) =>
+    el("button", { "data-view": "playlist", "data-arg": String(p.id), onclick: () => show("playlist", p.id) }, `${p.name} (${p.tracks})`)));
+}
+$("#new-playlist").addEventListener("click", async () => {
+  const name = prompt("Playlist name");
+  if (name?.trim()) { const p = await api("/playlists", { method: "POST", body: { name } }); await loadPlaylists(); show("playlist", p.id); }
+});
+
+// ---------- queue & playback ----------
+async function setQueue(ids, current, autoplay = false) {
+  const q = await api("/queue", { method: "PUT", body: { track_ids: ids, current } });
+  state.queue = q.tracks; state.current = q.current;
+  if (autoplay) playIndex(state.current); else if (state.view === "queue") show("queue");
+}
+function playIndex(i, startAt = 0, autoplay = true) {
+  if (!state.queue[i]) return;
+  state.current = i;
+  const t = state.queue[i];
+  startListen(t);
+  audio.src = `/api/tracks/${t.id}/stream`;
+  if (startAt > 0) audio.addEventListener("loadedmetadata", () => { audio.currentTime = startAt; }, { once: true });
+  if (autoplay) audio.play().catch(() => {});
+  $("#resume").hidden = true;
+  $("#np-title").textContent = t.title ?? "";
+  $("#np-artist").textContent = [t.artist, t.album].filter(Boolean).join(" — ");
+  document.title = `${t.title} · NoTrackTunes`;
+  if ("mediaSession" in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: t.title ?? "", artist: t.artist ?? "", album: t.album ?? "" });
+  api("/queue", { method: "PUT", body: { track_ids: state.queue.map((x) => x.id), current: i } }).catch(() => {});
+  if (["queue", "tracks", "playlist"].includes(state.view)) highlightPlaying();
+}
+function highlightPlaying() {
+  const id = state.queue[state.current]?.id;
+  document.querySelectorAll("tr.track").forEach((tr, i) => tr.classList.toggle("playing", state.list[i]?.id === id));
+}
+const next = () => state.current + 1 < state.queue.length && playIndex(state.current + 1);
+const prev = () => audio.currentTime > 3 ? (audio.currentTime = 0) : playIndex(Math.max(0, state.current - 1));
+function togglePlay() {
+  if (!audio.src) return playIndex(state.current);
+  audio.paused ? audio.play() : audio.pause();
+}
+
+$("#play").addEventListener("click", () => live.target ? sendCmd("toggle") : togglePlay());
+$("#next").addEventListener("click", () => live.target ? sendCmd("next") : next());
+$("#prev").addEventListener("click", () => live.target ? sendCmd("prev") : prev());
+audio.addEventListener("ended", next);
+audio.addEventListener("play", () => ($("#play").textContent = "⏸"));
+audio.addEventListener("pause", () => ($("#play").textContent = "▶"));
+audio.addEventListener("timeupdate", () => {
+  if (live.target) return;  // the progress bar shows the remote player instead
+  $("#time-cur").textContent = fmtTime(audio.currentTime) || "0:00";
+  $("#time-total").textContent = fmtTime(audio.duration) || "0:00";
+  if (audio.duration) $("#progress").value = (audio.currentTime / audio.duration) * 1000;
+});
+$("#progress").addEventListener("input", (e) => {
+  if (live.target) {
+    const st = remoteState();
+    if (st?.duration) sendCmd("seek", { position: (e.target.value / 1000) * st.duration });
+    return;
+  }
+  if (audio.duration) audio.currentTime = (e.target.value / 1000) * audio.duration;
+});
+$("#volume").addEventListener("input", (e) => {
+  if (live.target) return sendCmd("volume", { volume: Number(e.target.value) });
+  audio.volume = e.target.value; localStorage.setItem("volume", e.target.value);
+});
+if ("mediaSession" in navigator) {
+  navigator.mediaSession.setActionHandler("nexttrack", next);
+  navigator.mediaSession.setActionHandler("previoustrack", prev);
+}
+document.addEventListener("keydown", (e) => {
+  if (e.target.matches("input, textarea")) return;
+  if (e.code === "Space") { e.preventDefault(); live.target ? sendCmd("toggle") : togglePlay(); }
+  if (e.key === "/") { e.preventDefault(); $("#search").focus(); }
+});
+
+// ---------- misc ----------
+$("#nav-settings").addEventListener("click", () => { $("#search").value = ""; show("settings"); });
+document.querySelectorAll("#sidebar nav button[data-view]").forEach((b) =>
+  b.addEventListener("click", () => { $("#search").value = ""; show(b.dataset.view); }));
+let searchTimer;
+$("#search").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => show(state.view === "queue" || state.view === "playlist" ? "tracks" : state.view, state.view === "tracks" ? state.viewArg : null), 200); });
+$("#scan").addEventListener("click", async (e) => {
+  e.target.disabled = true; e.target.textContent = "Scanning…";
+  try {
+    const r = await api("/library/scan", { method: "POST" });
+    e.target.textContent = `+${r.added} ~${r.updated} −${r.removed}` + (r.errors ? ` (${r.errors} unreadable)` : "");
+    await loadStats(); show(state.view, state.viewArg);
+  } catch (err) { e.target.textContent = "Scan failed"; console.error(err); }
+  setTimeout(() => { e.target.disabled = false; e.target.textContent = "Rescan library"; }, 3000);
+});
+async function loadStats() {
+  const s = await api("/library/stats");
+  $("#stats").textContent = `${s.tracks} tracks · ${s.artists} artists · ${s.albums} albums`;
+  if (!s.library_paths.length) $("#stats").textContent = "No music folder configured — see README.";
+}
+
+async function boot() {
+  const status = await fetch("/api/status").then((r) => r.json());
+  audio.volume = Number(localStorage.getItem("volume") ?? 1);
+  $("#volume").value = audio.volume;
+  try {
+    await loadStats();
+  } catch (e) { if (e.message === "auth") return; throw e; }
+  const q = await api("/queue");
+  state.queue = q.tracks; state.current = q.current;
+  const t = state.queue[state.current];
+  if (t) { $("#np-title").textContent = t.title ?? ""; $("#np-artist").textContent = t.artist ?? ""; }
+  offerResume(q.position);
+  connectLive();
+  state.features = await api("/features");
+  $("#nav-downloads").hidden = !state.features.downloads;
+  $("#nav-taghistory").hidden = !state.features.tagging;
+  $("#nav-recs").hidden = !state.features.recommendations;
+  $("#nav-sync").hidden = !state.features.sync;
+  if (state.features.scrobbling) { loadScrobbleStatus(); setInterval(loadScrobbleStatus, 60000); }
+  const external = Object.entries(state.features).filter(([, on]) => on).map(([k]) => k);
+  $("#privacy").textContent = external.length
+    ? `🌐 External features on: ${external.join(", ")}`
+    : "🔒 Offline mode: no external connections";
+  await loadPlaylists();
+  const stats = await api("/library/stats");
+  if (!stats.library_paths.length) {
+    try { await api("/settings"); return showSettings("👋 Welcome! Choose your music folder to get started, then click “Save & apply”."); } catch {}
+  }
+  show("tracks");
+  void status;
+}
+boot();

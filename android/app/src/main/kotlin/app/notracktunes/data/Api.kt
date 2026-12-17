@@ -1,0 +1,99 @@
+package app.notracktunes.data
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
+import java.security.cert.CertificateException
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
+
+class ApiException(message: String, val code: Int = 0) : Exception(message)
+
+val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
+
+/** Client for the NoTrackTunes engine API. The token is sent only to the configured server. */
+class Api(val base: HttpUrl, private val http: OkHttpClient) {
+
+    fun url(path: String): HttpUrl = base.resolve(path.removePrefix("/")) ?: throw ApiException("Bad path")
+
+    fun streamUrl(trackId: Int): String = url("api/tracks/$trackId/stream").toString()
+
+    private suspend inline fun <reified T> call(method: String, path: String, body: String? = null, query: Map<String, String> = emptyMap()): T =
+        withContext(Dispatchers.IO) {
+            val u = url(path).newBuilder().apply { query.forEach { (k, v) -> addQueryParameter(k, v) } }.build()
+            val reqBody = body?.toRequestBody("application/json".toMediaType())
+            val req = Request.Builder().url(u).method(method, reqBody ?: if (method == "GET") null else "".toRequestBody()).build()
+            try {
+                http.newCall(req).execute().use { resp ->
+                    val text = resp.body.string()
+                    if (!resp.isSuccessful) {
+                        val detail = runCatching { json.decodeFromString<ErrorBody>(text).detail }.getOrNull()
+                        val msg = (detail as? JsonPrimitive)?.contentOrNull
+                            ?: when (resp.code) {
+                                401 -> "Access token missing or wrong"
+                                404 -> "Not available on this server (feature off?)"
+                                else -> "Server error (HTTP ${resp.code})"
+                            }
+                        throw ApiException(msg, resp.code)
+                    }
+                    if (T::class == Unit::class) Unit as T else json.decodeFromString<T>(text)
+                }
+            } catch (e: ApiException) {
+                throw e
+            } catch (e: SSLHandshakeException) {
+                throw ApiException("The server's certificate isn't trusted by this phone. Use a certificate from Tailscale/Let's Encrypt, or install your own CA in Android settings.")
+            } catch (e: SSLException) {
+                throw ApiException("Secure connection failed: ${e.message}")
+            } catch (e: CertificateException) {
+                throw ApiException("Certificate problem: ${e.message}")
+            } catch (e: IOException) {
+                val m = e.message ?: ""
+                throw ApiException(
+                    if ("CLEARTEXT" in m || "cleartext" in m) "Use https:// (plain http is only allowed to this phone itself)"
+                    else "Couldn't reach the server: ${e.message ?: e.javaClass.simpleName}"
+                )
+            }
+        }
+
+    suspend fun status(): Status = call("GET", "api/status")
+    suspend fun stats(): Stats = call("GET", "api/library/stats")
+    suspend fun features(): Map<String, Boolean> = call("GET", "api/features")
+    suspend fun tracks(q: String? = null, album: String? = null, artist: String? = null, limit: Int = 2000): List<Track> =
+        call("GET", "api/tracks", query = buildMap {
+            if (!q.isNullOrBlank()) put("q", q)
+            if (album != null) put("album", album)
+            if (artist != null) put("artist", artist)
+            put("limit", limit.toString())
+        })
+    suspend fun albums(): List<Album> = call("GET", "api/albums")
+    suspend fun playlists(): List<Playlist> = call("GET", "api/playlists")
+    suspend fun playlist(id: Int): PlaylistDetail = call("GET", "api/playlists/$id")
+    suspend fun queue(): Queue = call("GET", "api/queue")
+    suspend fun setQueue(ids: List<Int>, current: Int): Queue =
+        call("PUT", "api/queue", json.encodeToString(QueueIn.serializer(), QueueIn(ids, current)))
+    suspend fun setPosition(index: Int, seconds: Double, trackId: Int): Unit =
+        call("PUT", "api/queue/position", json.encodeToString(PositionIn.serializer(), PositionIn(index, seconds, trackId)))
+    suspend fun recordPlay(trackId: Int): Unit =
+        call("POST", "api/plays", json.encodeToString(PlayIn.serializer(), PlayIn(trackId)))
+    suspend fun listen(trackId: Int, played: Double, startedAt: Double): Unit =
+        call("POST", "api/listens", json.encodeToString(ListenIn.serializer(), ListenIn(trackId, played, startedAt)))
+
+    companion object {
+        /** Normalize what the user typed: add https://, keep the port, ensure a trailing slash. */
+        fun parseBase(input: String): HttpUrl? {
+            val t = input.trim().ifEmpty { return null }
+            val withScheme = if ("://" in t) t else "https://$t"
+            val u = withScheme.toHttpUrlOrNull() ?: return null
+            return u.newBuilder().encodedPath("/").query(null).fragment(null).build()
+        }
+    }
+}

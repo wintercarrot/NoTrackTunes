@@ -1,0 +1,734 @@
+"""HTTP API. All UIs are clients of this API; none touch the database directly.
+
+Security posture:
+- Binds to 127.0.0.1 by default; non-loopback requires an API token (see config).
+- Host-header allowlist on loopback to block DNS-rebinding attacks.
+- Strict CSP; no third-party scripts, fonts or CDNs. Zero outbound requests.
+- Audio is served by track id only. Paths from the client are never used, and
+  every served path is re-checked to be inside a configured library root.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import re
+import hmac
+import threading
+import time
+import uuid
+from contextlib import asynccontextmanager
+from importlib.resources import files
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from . import __version__
+from .config import Config
+from .db import Database
+from .scanner import scan_library
+
+SESSION_COOKIE = "ntt_session"
+TRACK_COLUMNS = "id, title, artist, album, albumartist, genre, year, track_no, disc_no, duration, format, plays"
+SEARCH_FIELDS = ("title", "artist", "album", "albumartist", "genre")
+MIME = {
+    "mp3": "audio/mpeg", "flac": "audio/flac", "ogg": "audio/ogg", "oga": "audio/ogg",
+    "opus": "audio/ogg", "m4a": "audio/mp4", "mp4": "audio/mp4", "aac": "audio/aac",
+    "wav": "audio/wav", "aiff": "audio/aiff", "aif": "audio/aiff",
+}
+
+SECURITY_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+        "media-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; "
+        "frame-ancestors 'none'; form-action 'self'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), interest-cohort=()",
+}
+
+
+class PlaylistIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+
+
+class TrackIds(BaseModel):
+    track_ids: list[int] = Field(max_length=100_000)
+
+
+class QueueIn(TrackIds):
+    current: int = Field(default=0, ge=0)
+
+
+class DownloadIn(BaseModel):
+    provider: str = Field(max_length=50)
+    ref: str = Field(max_length=500)
+    title: str = Field(max_length=500)
+    artist: str | None = Field(default=None, max_length=500)
+    album: str | None = Field(default=None, max_length=500)
+    duration: float | None = None
+    force: bool = False
+
+
+class TagLookupIn(BaseModel):
+    title: str | None = Field(default=None, max_length=300)
+    artist: str | None = Field(default=None, max_length=300)
+    album: str | None = Field(default=None, max_length=300)
+
+
+class TagApplyIn(BaseModel):
+    values: dict[str, str | None] = Field(max_length=20)
+    source: str = Field(default="musicbrainz", pattern="^(musicbrainz|manual)$")
+
+
+class RevertIn(BaseModel):
+    force: bool = False
+
+
+class ListenIn(BaseModel):
+    track_id: int
+    played_seconds: float = Field(ge=0, le=86400)
+    started_at: float | None = None
+
+
+class NowPlayingIn(BaseModel):
+    track_id: int
+
+
+class PlayIn(BaseModel):
+    track_id: int
+
+
+class IdsIn(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=10_000)
+
+
+class PositionIn(BaseModel):
+    queue_index: int = Field(ge=0)
+    position: float = Field(ge=0, le=10**7)
+    track_id: int
+
+
+class SettingsIn(BaseModel):
+    values: dict = Field(default_factory=dict, max_length=50)
+    features: dict[str, bool] = Field(default_factory=dict, max_length=20)
+
+
+class TokenIn(BaseModel):
+    token: str = Field(max_length=1024)
+
+
+def create_app(config: Config, db: Database | None = None, providers: dict | None = None,
+               mb_client=None, lb_client=None, syncthing=None,
+               settings_path: Path | None = None, request_restart=None) -> FastAPI:
+    db = db or Database(config.db_path)
+    scan_lock = threading.Lock()
+    roots = tuple(config.library_paths)
+
+    downloads = None
+    if config.features.downloads and config.effective_download_path is not None:
+        from .downloads import DownloadManager
+        from .providers import builtin_providers
+        downloads = DownloadManager(db, providers if providers is not None else builtin_providers(),
+                                    staging_root=config.data_dir / "staging",
+                                    dest=config.effective_download_path)
+
+    tagging = None
+    if config.features.tagging:
+        from .tagging import TaggingService
+        tagging = TaggingService(db, roots, mb_client)
+
+    scrobbler = recommender = None
+    if config.features.scrobbling or config.features.recommendations:
+        from . import listenbrainz as lb
+        client = lb_client or lb.Client(config.listenbrainz_token)
+        if config.features.scrobbling:
+            scrobbler = lb.Scrobbler(db, client)
+        if config.features.recommendations:
+            recommender = lb.Recommender(db, client, config.listenbrainz_user, scrobbler)
+
+    sync = None
+    if config.features.sync:
+        from .sync import StateSync, Syncthing
+        st = syncthing or Syncthing(config.syncthing_url, config.syncthing_api_key)
+        sync = StateSync(db, roots, config.effective_sync_dir, config.data_dir,
+                         config.device_name, st)
+
+    def state_guard():
+        """Serialize local edits with background merges (no-op without sync)."""
+        return sync._lock if sync else contextlib.nullcontext()
+
+    def after_change(kind: str, pid: int | None = None, uid: str | None = None) -> None:
+        if sync is None:
+            # Remember there are edits the sync doc hasn't seen, for when sync is turned on.
+            db.execute("INSERT INTO kv (key, value) VALUES ('sync_local_dirty', '1') "
+                       "ON CONFLICT(key) DO UPDATE SET value = '1'")
+            return
+        if kind == "playlist":
+            sync.export_playlist(pid)
+        elif kind == "playlist_deleted":
+            sync.delete_playlist(uid)
+        elif kind == "queue":
+            sync.export_queue()
+        sync.local_changed()
+
+    def _rescan():
+        if not scan_lock.acquire(blocking=False):
+            return None
+        try:
+            result = scan_library(db, roots)
+            if sync:
+                sync.materialize()  # newly arrived files may resolve synced playlist entries
+            return result
+        finally:
+            scan_lock.release()
+
+    if sync:
+        sync.on_library_changed = _rescan
+        if downloads:
+            downloads.claims = sync
+
+    from .dedupe import Dedupe, DedupeError
+    dedupe = Dedupe(db, roots)
+
+    from .live import Hub, SnapcastPlayer
+    hub = Hub()
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        if sync:
+            sync.start()
+        if downloads:
+            downloads.start()
+        if scrobbler:
+            scrobbler.start()
+        yield
+        for player in hub._local.values():  # stop multi-room output with the engine
+            player.handle({"action": "pause"})
+        if sync:
+            sync.stop()
+        if scrobbler:
+            scrobbler.stop()
+        if downloads:
+            downloads.stop()
+        db.close()
+
+    app = FastAPI(title="NoTrackTunes", version=__version__, lifespan=lifespan,
+                  docs_url=None, redoc_url=None, openapi_url="/api/openapi.json")
+
+    app.state.sync = sync
+    app.state.hub = hub
+
+    if config.is_loopback:
+        app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]", "testserver"])
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        # Block cross-site requests to the API (CSRF / drive-by access from other
+        # websites to a localhost server). Browsers send Sec-Fetch-Site and Origin.
+        if request.url.path.startswith("/api/"):
+            site = request.headers.get("sec-fetch-site")
+            origin = request.headers.get("origin")
+            host = request.headers.get("host", "")
+            cross = site == "cross-site" or (
+                origin is not None and origin.split("://", 1)[-1] != host
+            )
+            if cross:
+                return Response("Cross-site request blocked", status_code=403)
+        response = await call_next(request)
+        for k, v in SECURITY_HEADERS.items():
+            response.headers.setdefault(k, v)
+        # Older Safari doesn't treat same-host ws:// as 'self'; allow exactly this host's WebSocket.
+        host = request.headers.get("host", "")
+        if re.fullmatch(r"[A-Za-z0-9.\-:\[\]]{1,255}", host):
+            response.headers["Content-Security-Policy"] = SECURITY_HEADERS["Content-Security-Policy"].replace(
+                "connect-src 'self'", f"connect-src 'self' ws://{host} wss://{host}")
+        if request.url.path.startswith("/api/"):
+            response.headers.setdefault("Cache-Control", "no-store")
+        else:
+            # UI files: always revalidate (cheap 304 via ETag), so updates show up on reload.
+            response.headers.setdefault("Cache-Control", "no-cache")
+        return response
+
+    # ---- auth ---------------------------------------------------------------
+    # The cookie holds a value derived from the token, never the token itself.
+    session_value = (hmac.new(config.api_token.encode(), b"ntt-session-v1", hashlib.sha256).hexdigest()
+                     if config.api_token else None)
+
+    def _token_ok(candidate: str | None) -> bool:
+        return bool(candidate) and hmac.compare_digest(candidate.encode(), config.api_token.encode())
+
+    def _session_ok(candidate: str | None) -> bool:
+        return bool(candidate) and hmac.compare_digest(candidate.encode(), session_value.encode())
+
+    def require_auth(request: Request) -> None:
+        if not config.api_token:
+            return
+        header = request.headers.get("authorization", "")
+        bearer = header[7:] if header.lower().startswith("bearer ") else None
+        if _token_ok(bearer) or _session_ok(request.cookies.get(SESSION_COOKIE)):
+            return
+        raise HTTPException(401, "Authentication required")
+
+    @app.get("/api/status")
+    def status():
+        # Unauthenticated, reveals only what the UI needs to show a login prompt.
+        return {"version": __version__, "auth_required": bool(config.api_token)}
+
+    @app.post("/api/session")
+    def login(body: TokenIn, request: Request, response: Response):
+        if not config.api_token:
+            return {"ok": True}
+        if not _token_ok(body.token):
+            raise HTTPException(401, "Invalid token")
+        response.set_cookie(SESSION_COOKIE, session_value, httponly=True, samesite="strict",
+                            secure=request.url.scheme == "https", max_age=60 * 60 * 24 * 30)
+        return {"ok": True}
+
+    @app.delete("/api/session")
+    def logout(response: Response):
+        response.delete_cookie(SESSION_COOKIE)
+        return {"ok": True}
+
+    auth = [Depends(require_auth)]
+
+    # ---- features -----------------------------------------------------------
+    @app.get("/api/features", dependencies=auth)
+    def features():
+        f = dict(vars(config.features))
+        f["downloads"] = downloads is not None  # off if enabled but no library to download into
+        return f
+
+    # ---- library ------------------------------------------------------------
+    @app.post("/api/library/scan", dependencies=auth)
+    def scan():
+        result = _rescan()
+        if result is None:
+            raise HTTPException(409, "A scan is already running")
+        return vars(result)
+
+    @app.post("/api/plays", dependencies=auth)
+    def record_play(body: PlayIn):
+        """Local play count (stays on this device unless sync is on)."""
+        with state_guard():
+            db.execute("UPDATE tracks SET plays = plays + 1 WHERE id = ?", (body.track_id,))
+            if sync:
+                sync.record_play(body.track_id)
+                sync.local_changed()
+        return {"ok": True}
+
+    @app.get("/api/library/stats", dependencies=auth)
+    def stats():
+        row = db.execute("SELECT COUNT(*) AS tracks, COUNT(DISTINCT artist) AS artists, "
+                         "COUNT(DISTINCT album) AS albums FROM tracks")[0]
+        return {**dict(row), "library_paths": [str(p) for p in roots]}
+
+    @app.get("/api/tracks", dependencies=auth)
+    def tracks(q: str | None = None, artist: str | None = None, album: str | None = None,
+               genre: str | None = None, limit: int = 500, offset: int = 0):
+        limit = max(1, min(limit, 5000))
+        offset = max(0, offset)
+        where, params = [], []
+        if q:
+            # Every whitespace-separated term must match some field.
+            for term in q.split()[:10]:
+                like = "%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+                where.append("(" + " OR ".join(f"{f} LIKE ? ESCAPE '\\'" for f in SEARCH_FIELDS) + ")")
+                params += [like] * len(SEARCH_FIELDS)
+        for col, val in (("artist", artist), ("album", album), ("genre", genre)):
+            if val is not None:
+                where.append(f"{col} = ?")
+                params.append(val)
+        sql = f"SELECT {TRACK_COLUMNS} FROM tracks"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += (" ORDER BY COALESCE(albumartist, artist) COLLATE NOCASE, album COLLATE NOCASE, "
+                "disc_no, track_no, title COLLATE NOCASE LIMIT ? OFFSET ?")
+        return [dict(r) for r in db.execute(sql, (*params, limit, offset))]
+
+    @app.get("/api/artists", dependencies=auth)
+    def artists():
+        return [r["artist"] for r in db.execute(
+            "SELECT DISTINCT artist FROM tracks WHERE artist IS NOT NULL ORDER BY artist COLLATE NOCASE")]
+
+    @app.get("/api/albums", dependencies=auth)
+    def albums(artist: str | None = None):
+        sql = ("SELECT album, COALESCE(albumartist, artist) AS artist, MIN(year) AS year, COUNT(*) AS tracks "
+               "FROM tracks WHERE album IS NOT NULL")
+        params: tuple = ()
+        if artist is not None:
+            sql += " AND (artist = ? OR albumartist = ?)"
+            params = (artist, artist)
+        sql += " GROUP BY album, COALESCE(albumartist, artist) ORDER BY artist COLLATE NOCASE, year, album"
+        return [dict(r) for r in db.execute(sql, params)]
+
+    @app.get("/api/genres", dependencies=auth)
+    def genres():
+        return [r["genre"] for r in db.execute(
+            "SELECT DISTINCT genre FROM tracks WHERE genre IS NOT NULL ORDER BY genre COLLATE NOCASE")]
+
+    def _track_path(track_id: int) -> Path:
+        rows = db.execute("SELECT path FROM tracks WHERE id = ?", (track_id,))
+        if not rows:
+            raise HTTPException(404, "Track not found")
+        path = Path(rows[0]["path"]).resolve()
+        if not any(path.is_relative_to(r) for r in roots) or not path.is_file():
+            raise HTTPException(404, "Track not available")
+        return path
+
+    @app.get("/api/tracks/{track_id}/stream", dependencies=auth)
+    def stream(track_id: int):
+        path = _track_path(track_id)
+        mime = MIME.get(path.suffix.lower().lstrip("."), "application/octet-stream")
+        return FileResponse(path, media_type=mime)  # supports HTTP Range for seeking
+
+    # ---- playlists ----------------------------------------------------------
+    def _check_tracks(ids: list[int]) -> None:
+        if not ids:
+            return
+        found = set()
+        for i in range(0, len(ids), 900):
+            chunk = ids[i:i + 900]
+            found |= {r["id"] for r in db.execute(
+                f"SELECT id FROM tracks WHERE id IN ({','.join('?' * len(chunk))})", tuple(chunk))}
+        missing = set(ids) - found
+        if missing:
+            raise HTTPException(422, f"Unknown track ids: {sorted(missing)[:10]}")
+
+    def _get_playlist(pid: int):
+        rows = db.execute("SELECT id, name FROM playlists WHERE id = ?", (pid,))
+        if not rows:
+            raise HTTPException(404, "Playlist not found")
+        return dict(rows[0])
+
+    @app.get("/api/playlists", dependencies=auth)
+    def list_playlists():
+        return [dict(r) for r in db.execute(
+            "SELECT p.id, p.name, COUNT(i.track_id) AS tracks FROM playlists p "
+            "LEFT JOIN playlist_items i ON i.playlist_id = p.id GROUP BY p.id ORDER BY p.name COLLATE NOCASE")]
+
+    @app.post("/api/playlists", dependencies=auth, status_code=201)
+    def create_playlist(body: PlaylistIn):
+        with state_guard():
+            with db.transaction() as conn:
+                cur = conn.execute("INSERT INTO playlists (name, uuid) VALUES (?, ?)",
+                                   (body.name.strip(), str(uuid.uuid4())))
+            after_change("playlist", cur.lastrowid)
+        return _get_playlist(cur.lastrowid)
+
+    @app.get("/api/playlists/{pid}", dependencies=auth)
+    def get_playlist(pid: int):
+        p = _get_playlist(pid)
+        p["tracks"] = [dict(r) for r in db.execute(
+            f"SELECT {', '.join('t.' + c.strip() for c in TRACK_COLUMNS.split(','))} FROM playlist_items i "
+            "JOIN tracks t ON t.id = i.track_id WHERE i.playlist_id = ? ORDER BY i.position", (pid,))]
+        return p
+
+    @app.patch("/api/playlists/{pid}", dependencies=auth)
+    def rename_playlist(pid: int, body: PlaylistIn):
+        _get_playlist(pid)
+        with state_guard():
+            db.execute("UPDATE playlists SET name = ? WHERE id = ?", (body.name.strip(), pid))
+            after_change("playlist", pid)
+        return _get_playlist(pid)
+
+    @app.put("/api/playlists/{pid}/tracks", dependencies=auth)
+    def set_playlist_tracks(pid: int, body: TrackIds):
+        _get_playlist(pid)
+        _check_tracks(body.track_ids)
+        with state_guard():
+            with db.transaction() as conn:
+                conn.execute("DELETE FROM playlist_items WHERE playlist_id = ?", (pid,))
+                conn.executemany("INSERT INTO playlist_items (playlist_id, position, track_id) VALUES (?, ?, ?)",
+                                 [(pid, i, t) for i, t in enumerate(body.track_ids)])
+            after_change("playlist", pid)
+        return get_playlist(pid)
+
+    @app.post("/api/playlists/{pid}/tracks", dependencies=auth)
+    def append_playlist_tracks(pid: int, body: TrackIds):
+        current = [t["id"] for t in get_playlist(pid)["tracks"]]
+        return set_playlist_tracks(pid, TrackIds(track_ids=current + body.track_ids))
+
+    @app.delete("/api/playlists/{pid}", dependencies=auth, status_code=204)
+    def delete_playlist(pid: int):
+        _get_playlist(pid)
+        with state_guard():
+            uid = db.execute("SELECT uuid FROM playlists WHERE id = ?", (pid,))[0]["uuid"]
+            db.execute("DELETE FROM playlists WHERE id = ?", (pid,))
+            after_change("playlist_deleted", uid=uid)
+
+    # ---- queue (server-side so it can be synced across devices later) -------
+    def _get_queue():
+        items = [dict(r) for r in db.execute(
+            f"SELECT {', '.join('t.' + c.strip() for c in TRACK_COLUMNS.split(','))} FROM queue q "
+            "JOIN tracks t ON t.id = q.track_id ORDER BY q.position")]
+        cur = db.execute("SELECT value FROM kv WHERE key = 'queue_current'")
+        current = int(cur[0]["value"]) if cur else 0
+        pos = db.execute("SELECT value FROM kv WHERE key = 'queue_position'")
+        try:
+            position = json.loads(pos[0]["value"]) if pos else None
+        except (TypeError, ValueError):
+            position = None
+        return {"tracks": items, "current": min(current, max(len(items) - 1, 0)), "position": position}
+
+    @app.get("/api/queue", dependencies=auth)
+    def get_queue():
+        return _get_queue()
+
+    @app.put("/api/queue", dependencies=auth)
+    def set_queue(body: QueueIn):
+        _check_tracks(body.track_ids)
+        with state_guard():
+            with db.transaction() as conn:
+                conn.execute("DELETE FROM queue")
+                conn.executemany("INSERT INTO queue (position, track_id) VALUES (?, ?)",
+                                 list(enumerate(body.track_ids)))
+                conn.execute("INSERT INTO kv (key, value) VALUES ('queue_current', ?) "
+                             "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (str(body.current),))
+            after_change("queue")
+        return _get_queue()
+
+    # ---- settings (edit the config file from the UI, then restart) ---------
+    if settings_path is not None:
+        from .settings import SettingsError, get_settings, update_settings
+
+        @app.get("/api/settings", dependencies=auth)
+        def settings_get():
+            return {**get_settings(settings_path), "can_restart": request_restart is not None}
+
+        @app.put("/api/settings", dependencies=auth)
+        def settings_put(body: SettingsIn):
+            try:
+                update_settings(settings_path, body.values, body.features)
+            except SettingsError as e:
+                raise HTTPException(422, str(e))
+            if request_restart is None:
+                return {"saved": True, "restarting": False}
+            threading.Timer(0.5, request_restart).start()  # after this response is sent
+            return {"saved": True, "restarting": True}
+
+    # ---- handoff position (resume on another browser / device) -------------
+    @app.put("/api/queue/position", dependencies=auth)
+    def set_position(body: PositionIn):
+        val = json.dumps({"queue_index": body.queue_index, "position": body.position, "track_id": body.track_id,
+                          "at": time.time(), "device": sync.device_name if sync else None})
+        with state_guard():
+            db.execute("INSERT INTO kv (key, value) VALUES ('queue_position', ?) "
+                       "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (val,))
+            if sync:
+                sync.export_position()
+                sync.local_changed()
+        return {"ok": True}
+
+    # ---- live hub: remote control / transfer / multi-room ------------------
+    def _ws_allowed(ws: WebSocket) -> bool:
+        origin = ws.headers.get("origin")
+        if origin is not None and origin.split("://", 1)[-1] != ws.headers.get("host", ""):
+            return False  # cross-site WebSocket hijacking
+        if config.api_token:
+            header = ws.headers.get("authorization", "")
+            bearer = header[7:] if header.lower().startswith("bearer ") else None
+            return _token_ok(bearer) or _session_ok(ws.cookies.get(SESSION_COOKIE))  # app: bearer; web: cookie
+        return True
+
+    @app.websocket("/api/live")
+    async def live(ws: WebSocket, name: str = "Browser"):
+        if not _ws_allowed(ws):
+            await ws.close(code=1008)
+            return
+        await ws.accept()
+        try:
+            await hub.handle_socket(ws, name)
+        except WebSocketDisconnect:
+            pass
+
+    if config.features.multiroom:
+        hub.add_local_player(SnapcastPlayer(
+            hub, get_queue=lambda: _get_queue()["tracks"], track_path=_track_path,
+            host=config.snapcast_host, port=config.snapcast_port,
+            on_finished=lambda t: record_play(PlayIn(track_id=t["id"]))))
+
+    # ---- duplicates & trash (core; nothing is deleted without confirmation) --
+    def _dd(fn, *a):
+        try:
+            return fn(*a)
+        except DedupeError as e:
+            raise HTTPException(422, str(e))
+
+    @app.get("/api/duplicates", dependencies=auth)
+    def duplicates():
+        return dedupe.groups()
+
+    @app.post("/api/duplicates/ignore", dependencies=auth)
+    def duplicates_ignore(body: IdsIn):
+        _dd(dedupe.ignore, body.ids)
+        return {"ok": True}
+
+    @app.post("/api/trash", dependencies=auth)
+    def trash_tracks(body: IdsIn):
+        with state_guard():
+            n = _dd(dedupe.trash, body.ids)
+        return {"moved": n}
+
+    @app.get("/api/trash", dependencies=auth)
+    def trash_list():
+        return dedupe.list_trash()
+
+    @app.post("/api/trash/{trash_id}/restore", dependencies=auth)
+    def trash_restore(trash_id: int):
+        with state_guard():
+            tid = _dd(dedupe.restore, trash_id)
+            if sync:
+                sync.materialize()  # restored file may be referenced by synced playlists
+        return {"track_id": tid}
+
+    @app.delete("/api/trash", dependencies=auth)
+    def trash_empty():
+        return {"deleted": dedupe.empty_trash()}
+
+    # ---- downloads (only registered when the feature is enabled) -----------
+    if downloads is not None:
+        from .providers import ProviderError, SearchResult
+
+        @app.get("/api/downloads/providers", dependencies=auth)
+        def dl_providers():
+            return [{"name": p.name, "label": p.label, "available": p.available()}
+                    for p in downloads.providers.values()]
+
+        @app.get("/api/downloads/search", dependencies=auth)
+        def dl_search(provider: str, q: str, limit: int = 20):
+            try:
+                return [r.to_dict() for r in downloads.search(provider, q[:500], limit)]
+            except ProviderError as e:
+                raise HTTPException(502, str(e))
+
+        @app.get("/api/downloads", dependencies=auth)
+        def dl_list():
+            return downloads.list()
+
+        @app.post("/api/downloads", dependencies=auth, status_code=202)
+        def dl_submit(body: DownloadIn):
+            from .downloads import DuplicateDownload
+            data = body.model_dump()
+            force = data.pop("force")
+            try:
+                return downloads.submit(SearchResult(**data), force=force)
+            except DuplicateDownload as e:
+                raise HTTPException(409, str(e))
+            except ProviderError as e:
+                raise HTTPException(422, str(e))
+
+        @app.delete("/api/downloads/{job_id}", dependencies=auth)
+        def dl_cancel(job_id: int):
+            if not downloads.cancel(job_id):
+                raise HTTPException(409, "Only queued jobs can be cancelled")
+            return downloads.get(job_id)
+
+        @app.post("/api/downloads/clear", dependencies=auth)
+        def dl_clear():
+            return {"removed": downloads.clear_finished()}
+
+    # ---- tagging (only registered when the feature is enabled) -------------
+    if tagging is not None:
+        from .tagging import ConflictError, TaggingError
+
+        def _tag_call(fn, *a, **kw):
+            try:
+                return fn(*a, **kw)
+            except LookupError as e:
+                raise HTTPException(404, str(e))
+            except ConflictError as e:
+                raise HTTPException(409, str(e))
+            except TaggingError as e:
+                raise HTTPException(422, str(e))
+
+        @app.get("/api/tagging/tracks/{track_id}", dependencies=auth)
+        def tag_current(track_id: int):
+            return _tag_call(tagging.current, track_id)
+
+        @app.post("/api/tagging/tracks/{track_id}/lookup", dependencies=auth)
+        def tag_lookup(track_id: int, body: TagLookupIn):
+            return _tag_call(tagging.lookup, track_id, body.title, body.artist, body.album)
+
+        @app.post("/api/tagging/tracks/{track_id}/apply", dependencies=auth)
+        def tag_apply(track_id: int, body: TagApplyIn):
+            return _tag_call(tagging.apply, track_id, body.values, body.source)
+
+        @app.get("/api/tagging/history", dependencies=auth)
+        def tag_history(track_id: int | None = None):
+            return tagging.history(track_id)
+
+        @app.post("/api/tagging/history/{history_id}/revert", dependencies=auth)
+        def tag_revert(history_id: int, body: RevertIn):
+            return _tag_call(tagging.revert, history_id, body.force)
+
+    # ---- ListenBrainz (each part only registered when its own toggle is on) --
+    def _full_track(track_id: int) -> dict:
+        rows = db.execute(f"SELECT {TRACK_COLUMNS}, mb_recording_id FROM tracks WHERE id = ?", (track_id,))
+        if not rows:
+            raise HTTPException(404, "Track not found")
+        return dict(rows[0])
+
+    if scrobbler is not None:
+        @app.post("/api/listens", dependencies=auth)
+        def listen(body: ListenIn):
+            return {"accepted": scrobbler.record(_full_track(body.track_id), body.played_seconds, body.started_at)}
+
+        @app.post("/api/listens/now-playing", dependencies=auth)
+        def now_playing(body: NowPlayingIn):
+            scrobbler.now_playing(_full_track(body.track_id))
+            return {"ok": True}
+
+        @app.get("/api/listens/status", dependencies=auth)
+        def scrobble_status():
+            return scrobbler.status()
+
+    if recommender is not None:
+        from .listenbrainz import ListenBrainzError
+
+        @app.get("/api/recommendations/playlists", dependencies=auth)
+        def rec_playlists():
+            try:
+                return {"user": recommender.user, "playlists": recommender.playlists()}
+            except ListenBrainzError as e:
+                raise HTTPException(502, str(e))
+
+        @app.get("/api/recommendations/playlists/{mbid}", dependencies=auth)
+        def rec_playlist(mbid: str):
+            try:
+                return recommender.playlist(mbid)
+            except ListenBrainzError as e:
+                raise HTTPException(502 if "Invalid playlist" not in str(e) else 422, str(e))
+
+    # ---- sync (only registered when the feature is enabled) ---------------
+    if sync is not None:
+        @app.get("/api/sync/status", dependencies=auth)
+        def sync_status():
+            return {**sync.status(),
+                    "syncthing": sync.syncthing.overview(roots, sync.sync_dir) if sync.syncthing else None}
+
+        @app.post("/api/sync/now", dependencies=auth)
+        def sync_now():
+            merged = sync.tick()
+            if sync.syncthing and sync.syncthing.configured:
+                from .sync import SyncError
+                for p in dict.fromkeys([*roots, sync.sync_dir]):
+                    try:
+                        f = sync.syncthing.folder_for(p)
+                        if f:
+                            sync.syncthing.rescan(f["id"])
+                    except SyncError:
+                        pass
+            return {"merged": merged}
+
+    # ---- web UI -------------------------------------------------------------
+    web_dir = Path(str(files("notracktunes") / "web"))
+    app.mount("/", StaticFiles(directory=web_dir, html=True), name="web")
+    return app

@@ -1,0 +1,171 @@
+"""Library scanner. READ-ONLY: never writes to audio files.
+
+Tags are parsed with mutagen (a widely used, well-vetted library). All file
+contents are treated as untrusted: parse errors are caught per-file, string
+fields are length-capped, and numeric fields are parsed defensively.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+import mutagen
+from mutagen.id3 import ID3
+
+from .db import Database
+
+log = logging.getLogger(__name__)
+
+AUDIO_EXTENSIONS = frozenset(
+    {".mp3", ".flac", ".ogg", ".oga", ".opus", ".m4a", ".mp4", ".aac", ".wav", ".aiff", ".aif", ".wv", ".ape"}
+)
+MAX_TAG_LEN = 512
+_LEADING_INT = re.compile(r"^\s*(\d{1,6})")
+# Raw ID3 frames for containers where easy=True doesn't normalize (WAV, AIFF).
+_ID3_FRAMES = {"title": "TIT2", "artist": "TPE1", "album": "TALB", "albumartist": "TPE2",
+               "genre": "TCON", "date": "TDRC", "tracknumber": "TRCK", "discnumber": "TPOS"}
+
+
+@dataclass
+class ScanResult:
+    added: int = 0
+    updated: int = 0
+    removed: int = 0
+    unchanged: int = 0
+    errors: int = 0
+
+
+def _clean_str(value) -> str | None:
+    if isinstance(value, list):
+        value = value[0] if value else None
+    if value is None:
+        return None
+    s = str(value).replace("\x00", "").strip()
+    return s[:MAX_TAG_LEN] or None
+
+
+def _clean_int(value) -> int | None:
+    s = _clean_str(value)
+    if not s:
+        return None
+    m = _LEADING_INT.match(s)  # handles "3/12" and "2004-05-01"
+    return int(m.group(1)) if m else None
+
+
+def read_tags(path: Path) -> dict:
+    """Return normalized metadata for an audio file. Missing tags -> None.
+    Falls back to the filename for the title so untagged files stay usable."""
+    meta: dict = {"title": None, "artist": None, "album": None, "albumartist": None,
+                  "genre": None, "year": None, "track_no": None, "disc_no": None,
+                  "duration": None, "format": path.suffix.lower().lstrip("."), "mb_recording_id": None}
+    audio = mutagen.File(path, easy=True)
+    if audio is not None:
+        tags = audio.tags
+
+        def get(key: str):
+            if tags is None:
+                return None
+            if isinstance(tags, ID3):
+                frame = tags.get(_ID3_FRAMES.get(key, ""))
+                return [str(t) for t in frame.text] if frame is not None and hasattr(frame, "text") else None
+            try:
+                return tags.get(key)
+            except Exception:
+                return None
+        meta.update(
+            title=_clean_str(get("title")),
+            artist=_clean_str(get("artist")),
+            album=_clean_str(get("album")),
+            albumartist=_clean_str(get("albumartist")),
+            genre=_clean_str(get("genre")),
+            year=_clean_int(get("date") or get("year")),
+            track_no=_clean_int(get("tracknumber")),
+            disc_no=_clean_int(get("discnumber")),
+            mb_recording_id=_clean_str(get("musicbrainz_trackid")),
+        )
+        length = getattr(audio.info, "length", None)
+        if isinstance(length, (int, float)) and 0 <= length < 10**7:
+            meta["duration"] = float(length)
+    if not meta["title"]:
+        meta["title"] = path.stem[:MAX_TAG_LEN]
+    return meta
+
+
+def iter_audio_files(root: Path):
+    # followlinks=False: don't escape the library root via symlinked dirs.
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+        for name in filenames:
+            # Skip hidden files, Syncthing conflict copies and temp files (not real tracks).
+            if name.startswith((".", "~syncthing~")) or ".sync-conflict-" in name:
+                continue
+            p = Path(dirpath) / name
+            if p.suffix.lower() in AUDIO_EXTENSIONS and p.is_file() and not p.is_symlink():
+                yield p
+
+
+_UPSERT_SQL = """INSERT INTO tracks (path, mtime_ns, size, title, artist, album, albumartist, genre,
+                       year, track_no, disc_no, duration, format, mb_recording_id)
+   VALUES (:path, :mtime_ns, :size, :title, :artist, :album, :albumartist, :genre,
+           :year, :track_no, :disc_no, :duration, :format, :mb_recording_id)
+   ON CONFLICT(path) DO UPDATE SET
+     mtime_ns=excluded.mtime_ns, size=excluded.size, title=excluded.title,
+     artist=excluded.artist, album=excluded.album, albumartist=excluded.albumartist,
+     genre=excluded.genre, year=excluded.year, track_no=excluded.track_no,
+     disc_no=excluded.disc_no, duration=excluded.duration, format=excluded.format,
+     mb_recording_id=excluded.mb_recording_id"""
+
+
+def _upsert(db: Database, key: str, st: os.stat_result, meta: dict) -> None:
+    db.execute(_UPSERT_SQL, {"path": key, "mtime_ns": st.st_mtime_ns, "size": st.st_size, **meta})
+
+
+def index_file(db: Database, path: Path) -> int:
+    """Index (or re-index) a single file; returns its track id. Raises on unreadable input."""
+    path = path.resolve()
+    meta = read_tags(path)
+    _upsert(db, str(path), path.stat(), meta)
+    return db.execute("SELECT id FROM tracks WHERE path = ?", (str(path),))[0]["id"]
+
+
+def scan_library(db: Database, roots: tuple[Path, ...]) -> ScanResult:
+    """Incrementally sync the index with disk (by mtime + size)."""
+    result = ScanResult()
+    known = {row["path"]: (row["mtime_ns"], row["size"]) for row in db.execute("SELECT path, mtime_ns, size FROM tracks")}
+    seen: set[str] = set()
+    missing_roots: list[str] = []
+
+    for root in roots:
+        if not root.is_dir():
+            # e.g. an unmounted drive: keep its tracks (and playlists) rather than purging them.
+            log.warning("Library path does not exist or is not a directory: %s", root)
+            missing_roots.append(str(root) + os.sep)
+            continue
+        for path in iter_audio_files(root):
+            key = str(path)
+            seen.add(key)
+            try:
+                st = path.stat()
+                if known.get(key) == (st.st_mtime_ns, st.st_size):
+                    result.unchanged += 1
+                    continue
+                meta = read_tags(path)
+            except Exception as e:  # untrusted input: never let one file break the scan
+                log.warning("Skipping unreadable file %s: %s", path, e)
+                result.errors += 1
+                continue
+            _upsert(db, key, st, meta)
+            if key in known:
+                result.updated += 1
+            else:
+                result.added += 1
+
+    removed = [p for p in known if p not in seen and not any(p.startswith(m) for m in missing_roots)]
+    with db.transaction() as conn:
+        conn.executemany("DELETE FROM tracks WHERE path = ?", [(p,) for p in removed])
+    result.removed = len(removed)
+    return result

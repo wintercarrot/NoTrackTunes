@@ -1,0 +1,24 @@
+# Copy to ~/.config/notracktunes/config.toml (Linux) or point NTT_CONFIG at it.
+# Every setting can also be set by env var (NTT_LIBRARY_PATHS, NTT_HOST, ...).
+
+library_paths = ["~/Music"]
+# data_dir = "~/.local/share/notracktunes"   # index DB; safe to delete, it's rebuilt from your files
+# download_path = "~/Music/Downloads"      # must be inside a library path; default: first library path
+host = "127.0.0.1"   # non-loopback hosts require api_token
+port = 8411
+# api_token = "generate with: openssl rand -hex 32"
+
+# listenbrainz_user = "yourname"     # for recommendations (public)
+# listenbrainz_token = "..."         # for scrobbling; prefer env NTT_LISTENBRAINZ_TOKEN
+
+# device_name = "laptop"
+# sync_dir = "~/Music/.notracktunes"   # must be inside a Syncthing-shared folder
+# syncthing_url = "http://127.0.0.1:8384"
+# syncthing_api_key = "..."            # prefer env NTT_SYNCTHING_API_KEY
+
+[features]          # all off by default -> zero outbound network calls
+downloads = false
+tagging = false
+scrobbling = false
+recommendations = false
+sync = false

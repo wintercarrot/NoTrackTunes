@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>NoTrackTunes</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div id="login" class="overlay" hidden>
+    <form id="login-form" class="card">
+      <h2>NoTrackTunes</h2>
+      <p>This server requires an access token.</p>
+      <input id="login-token" type="password" autocomplete="current-password" placeholder="Access token" required>
+      <button type="submit">Unlock</button>
+      <p id="login-error" class="error"></p>
+    </form>
+  </div>
+
+  <div id="tagger" class="overlay" hidden>
+    <div class="card wide" id="tagger-card"></div>
+  </div>
+
+  <aside id="sidebar">
+    <h1>NoTrackTunes</h1>
+    <nav>
+      <button data-view="tracks" class="active">All tracks</button>
+      <button data-view="artists">Artists</button>
+      <button data-view="albums">Albums</button>
+      <button data-view="genres">Genres</button>
+      <button data-view="queue">Queue</button>
+      <button data-view="duplicates">Duplicates</button>
+      <button data-view="downloads" id="nav-downloads" hidden>Downloads</button>
+      <button data-view="taghistory" id="nav-taghistory" hidden>Tag history</button>
+      <button data-view="recs" id="nav-recs" hidden>For you</button>
+      <button data-view="sync" id="nav-sync" hidden>Sync</button>
+    </nav>
+    <h3>Playlists <button id="new-playlist" class="small" title="New playlist">+</button></h3>
+    <nav id="playlists"></nav>
+    <div class="sidebar-footer">
+      <button data-view="settings" id="nav-settings">⚙ Settings</button>
+      <button id="scan">Rescan library</button>
+      <p id="stats"></p>
+      <p id="lb-status" class="hint"></p>
+      <p class="privacy" id="privacy">🔒 Offline mode: no external connections</p>
+    </div>
+  </aside>
+
+  <main>
+    <header>
+      <input id="search" type="search" placeholder="Search title, artist, album, genre…" autocomplete="off">
+      <span id="view-title"></span>
+    </header>
+    <div id="actions"></div>
+    <div id="content"></div>
+  </main>
+
+  <footer id="player">
+    <div id="now-playing"><strong id="np-title">Nothing playing</strong><span id="np-artist"></span>
+      <button id="resume" class="small" hidden></button></div>
+    <div id="controls">
+      <button id="prev" title="Previous">⏮</button>
+      <button id="play" title="Play/Pause (Space)">▶</button>
+      <button id="next" title="Next">⏭</button>
+    </div>
+    <div id="progress-wrap">
+      <span id="time-cur">0:00</span>
+      <input id="progress" type="range" min="0" max="1000" value="0">
+      <span id="time-total">0:00</span>
+    </div>
+    <div id="output-wrap">
+      <input id="volume" type="range" min="0" max="1" step="0.01" value="1" title="Volume">
+      <button id="output" title="Choose where to play">🔊 This browser</button>
+    </div>
+    <audio id="audio" preload="auto"></audio>
+  </footer>
+</body>
+</html>
