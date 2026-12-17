@@ -32,6 +32,10 @@ class FakeMB:
         self.calls.append((title, artist, album))
         return MB_RESPONSE["recordings"]
 
+    def genre(self, recording_id, artist_id):
+        self.calls.append(("genre", recording_id, artist_id))
+        return "Alternative Rock"
+
 
 @pytest.fixture
 def setup(tmp_path):
@@ -205,3 +209,27 @@ def test_musicbrainz_gives_friendly_error(monkeypatch):
     opener, _ = _flaky_opener([reset] * 10)
     with pytest.raises(TaggingError, match="Couldn't reach MusicBrainz"):
         MusicBrainzClient(min_interval=0, opener=opener).search_recordings("x")
+
+
+def test_lookup_suggests_genre_and_writes_it(setup):
+    svc, db, tid, path = setup
+    cand = svc.lookup(tid)["candidates"][0]
+    assert cand["changes"]["genre"] == [None, "Alternative Rock"]
+    svc.apply(tid, {"genre": cand["tags"]["genre"]})
+    assert TagFile(path).get("genre") == "Alternative Rock"
+    assert db.execute("SELECT genre FROM tracks WHERE id = ?", (tid,))[0]["genre"] == "Alternative Rock"
+
+
+def test_musicbrainz_genre_lookup():
+    import io, json as _j
+    seen = []
+    def opener(req, timeout=None):
+        seen.append(req.full_url)
+        body = {"genres": []} if "/recording/" in req.full_url else \
+               {"genres": [{"name": "rock", "count": 3}, {"name": "art pop", "count": 9}]}
+        return io.BytesIO(_j.dumps(body).encode())
+    c = MusicBrainzClient(min_interval=0, opener=opener)
+    rid, aid = "11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"
+    assert c.genre(rid, aid) == "Art Pop"   # recording has none -> artist's top genre
+    assert seen[0].endswith(f"/recording/{rid}?inc=genres&fmt=json") and "/artist/" in seen[1]
+    assert c.genre("not-an-id", None) is None

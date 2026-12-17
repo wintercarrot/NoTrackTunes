@@ -469,8 +469,12 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
 
     @app.get("/api/tracks/{track_id}/lyrics", dependencies=auth)
     def lyrics(track_id: int):
-        from .lyrics import lyrics_for
-        found = lyrics_for(_track_path(track_id))
+        from .lyrics import cached, fetch_online, lyrics_for
+        path = _track_path(track_id)
+        found = lyrics_for(path) or cached(config.data_dir, track_id)
+        if found is None and config.features.lyrics_online:
+            row = db.execute("SELECT title, artist, album, duration FROM tracks WHERE id = ?", (track_id,))[0]
+            found = fetch_online(path, config.data_dir, track_id, dict(row))
         if found is None:
             raise HTTPException(404, "No lyrics in this file")
         return found

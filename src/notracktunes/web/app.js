@@ -57,6 +57,7 @@ $("#login-form").addEventListener("submit", async (e) => {
 // ---------- views ----------
 async function show(view, arg = null) {
   state.view = view; state.viewArg = arg;
+  $("#search").hidden = view === "settings";  // search makes no sense on the settings page
   document.querySelectorAll("#sidebar nav button").forEach((b) => {
     b.classList.toggle("active", b.dataset.view === view && (b.dataset.arg ?? null) === (arg === null ? null : String(arg)));
   });
@@ -261,7 +262,7 @@ async function showDownloads(arg) {
 // ---------- tagging (only shown when the feature is enabled) ----------
 const FIELD_LABELS = {
   title: "Title", artist: "Artist", album: "Album", albumartist: "Album artist", date: "Date",
-  tracknumber: "Track #", discnumber: "Disc #", musicbrainz_trackid: "MB recording ID",
+  tracknumber: "Track #", discnumber: "Disc #", genre: "Genre", musicbrainz_trackid: "MB recording ID",
   musicbrainz_albumid: "MB release ID", musicbrainz_artistid: "MB artist ID",
 };
 
@@ -686,11 +687,12 @@ function offerResume(pos) {
 // ---------- settings ----------
 const FEATURE_INFO = {
   downloads: ["Downloads", "Search and download music with yt-dlp.", "Sends your search queries (and your IP) to YouTube."],
-  tagging: ["Tagging", "Look up and fix tags with MusicBrainz, with preview and undo.", "Sends the title/artist/album you search for to musicbrainz.org, only when you click Search."],
+  tagging: ["Tagging", "Look up and fix tags (including the genre) with MusicBrainz, with preview and undo.", "Sends the title/artist/album you search for to musicbrainz.org, only when you click Search."],
   recommendations: ["Recommendations", "Your ListenBrainz “Created for you” playlists.", "Sends only your public ListenBrainz username."],
   scrobbling: ["Scrobbling", "Send what you listen to to your ListenBrainz profile.", "Sends the tracks you play to listenbrainz.org."],
   sync: ["Sync between devices", "Sync playlists, queue, play counts and playback position via Syncthing.", "Stays between your own devices (Syncthing's encrypted connections). No server or account."],
   uploads: ["Uploads from your phone", "Lets the phone app copy songs that are only on the phone into your library (into “Uploads” in your download folder). Duplicates are skipped.", "Stays between your devices; nothing goes to the internet."],
+  lyrics_online: ["Lyrics from LRCLIB", "When a song has no lyrics of its own, fetch them once from LRCLIB (free, open lyrics database) and save them as a .lrc file next to the song, so they work offline afterwards.", "Sends only the artist, title, album and length of the song you open lyrics for to lrclib.net."],
   multiroom: ["Multi-room speakers (Snapcast)", "Play perfectly in sync on several speakers at once. Needs a Snapcast server. Not needed for remote control or moving playback between your devices, which always work.", "Streams audio to your local Snapcast server only."],
 };
 
@@ -1343,7 +1345,7 @@ if ("mediaSession" in navigator) {
 document.addEventListener("keydown", (e) => {
   if (e.target.matches("input, textarea")) return;
   if (e.code === "Space") { e.preventDefault(); live.target ? sendCmd("toggle") : togglePlay(); }
-  if (e.key === "/") { e.preventDefault(); $("#search").focus(); }
+  if (e.key === "/" && !$("#search").hidden) { e.preventDefault(); $("#search").focus(); }
 });
 
 // ---------- misc ----------

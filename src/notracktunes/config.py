@@ -33,6 +33,7 @@ class Features:
     sync: bool = False
     multiroom: bool = False  # server-side player streaming to a local Snapcast server
     uploads: bool = False  # phones may add their own songs to the library (no internet involved)
+    lyrics_online: bool = False  # fetch missing lyrics from lrclib.net (artist/title/album/length only)
 
 
 @dataclass(frozen=True)

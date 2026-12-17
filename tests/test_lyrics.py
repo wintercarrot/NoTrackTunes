@@ -35,3 +35,33 @@ def test_lyrics_sources(tmp_path):
     assert cl.get(f"/api/tracks/{ids['B']}/lyrics").json()["plain"] == "Line one\nLine two"
     assert cl.get(f"/api/tracks/{ids['C']}/lyrics").json()["synced"][1] == {"t": 1.5, "line": "There"}
     assert cl.get(f"/api/tracks/{ids['D']}/lyrics").status_code == 404
+
+
+def test_lyrics_from_lrclib(tmp_path, monkeypatch):
+    from notracktunes import lyrics as L
+    from notracktunes.config import Features
+    from notracktunes.net import NetError
+    root = tmp_path / "music"
+    make_wav(root / "a.wav", title="Song A", artist="Art")
+    make_wav(root / "b.wav", title="Song B", artist="Art")
+    db = Database(":memory:")
+    scan_library(db, (root,))
+    ids = {r["title"]: r["id"] for r in db.execute("SELECT id, title FROM tracks")}
+    asked = []
+    def fake(url, **kw):
+        asked.append(url)
+        if "Song+B" in url:
+            raise NetError("nope", 404)
+        return {"syncedLyrics": "[00:01.00]Online line\n[00:03.00]Two", "plainLyrics": "Online line\nTwo"}
+    monkeypatch.setattr("notracktunes.net.request_json", fake)
+    off = TestClient(create_app(Config(library_paths=(root,), data_dir=tmp_path / "d"), db))
+    assert off.get(f"/api/tracks/{ids['Song A']}/lyrics").status_code == 404 and not asked  # feature off: no request
+    cl = TestClient(create_app(Config(library_paths=(root,), data_dir=tmp_path / "d",
+                                      features=Features(lyrics_online=True)), db))
+    r = cl.get(f"/api/tracks/{ids['Song A']}/lyrics").json()
+    assert r["source"] == "lrclib" and r["synced"][0] == {"t": 1.0, "line": "Online line"}
+    assert "artist_name=Art" in asked[0] and "track_name=Song+A" in asked[0]
+    assert (root / "a.lrc").read_text().startswith("[00:01.00]")      # saved next to the song
+    assert cl.get(f"/api/tracks/{ids['Song A']}/lyrics").json()["source"] == "lrc" and len(asked) == 1
+    assert cl.get(f"/api/tracks/{ids['Song B']}/lyrics").status_code == 404
+    assert cl.get(f"/api/tracks/{ids['Song B']}/lyrics").status_code == 404 and len(asked) == 2  # miss remembered

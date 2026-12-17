@@ -129,3 +129,4 @@ body.embedded #player { display: none; }
 body.embedded #lyrics{display:none}
 .search-h{margin:18px 0 8px;font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
 #content .grid + .search-h{margin-top:22px}
+#search[hidden]{display:none}

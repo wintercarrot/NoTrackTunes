@@ -230,9 +230,10 @@ fun MainScreen(vm: MainViewModel, player: PlayerConnection, settings: ServerSett
                         }
                     }
                 }
-            if (tab != Tab.More) GlobalSearchBar(vm)
+            val searchable = tab == Tab.Library || tab == Tab.Albums || tab == Tab.Playlists
+            if (searchable) GlobalSearchBar(vm)
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                if (tab != Tab.More && vm.searchText.isNotBlank()) SearchScreen(vm, player)
+                if (searchable && vm.searchText.isNotBlank()) SearchScreen(vm, player)
                 else when (tab) {
                     Tab.Library -> LibraryTab(vm, player)
                     Tab.Albums -> AlbumsTab(vm, player)

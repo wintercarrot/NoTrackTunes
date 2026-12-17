@@ -11,6 +11,7 @@ Guarantees:
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 import urllib.parse
@@ -18,7 +19,7 @@ import urllib.request
 from pathlib import Path
 
 import mutagen
-from mutagen.id3 import ID3, TALB, TDRC, TIT2, TPE1, TPE2, TPOS, TRCK
+from mutagen.id3 import ID3, TALB, TCON, TDRC, TIT2, TPE1, TPE2, TPOS, TRCK
 
 from .db import Database
 from .net import NetError, request_json
@@ -26,13 +27,13 @@ from .scanner import index_file
 
 # Fields the app is allowed to write. Everything else in a file is left alone.
 WRITABLE_FIELDS = (
-    "title", "artist", "album", "albumartist", "date", "tracknumber", "discnumber",
+    "title", "artist", "album", "albumartist", "date", "tracknumber", "discnumber", "genre",
     "musicbrainz_trackid", "musicbrainz_albumid", "musicbrainz_artistid",
 )
 MAX_VALUE_LEN = 500
 # For containers with raw ID3 (WAV/AIFF) where mutagen has no "easy" interface.
 _ID3_FRAMES = {"title": TIT2, "artist": TPE1, "album": TALB, "albumartist": TPE2,
-               "date": TDRC, "tracknumber": TRCK, "discnumber": TPOS}
+               "date": TDRC, "tracknumber": TRCK, "discnumber": TPOS, "genre": TCON}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tag_history (
@@ -138,6 +139,18 @@ class MusicBrainzClient:
             parts.append(f"release:{self._phrase(album[:200])}")
         params = urllib.parse.urlencode({"query": " AND ".join(parts), "fmt": "json", "limit": limit})
         return self._get(f"{self.BASE}/recording?{params}").get("recordings", [])
+
+    def genre(self, recording_id: str | None, artist_id: str | None) -> str | None:
+        """Best MusicBrainz genre for a recording (falls back to the artist's genres)."""
+        for kind, mbid in (("recording", recording_id), ("artist", artist_id)):
+            if not mbid or not re.fullmatch(r"[0-9a-f-]{36}", mbid):
+                continue
+            data = self._get(f"{self.BASE}/{kind}/{mbid}?inc=genres&fmt=json")
+            gs = [g for g in data.get("genres") or [] if isinstance(g, dict) and _s(g.get("name"))]
+            if gs:
+                best = max(gs, key=lambda g: g.get("count") or 0)["name"]
+                return " ".join(w[:1].upper() + w[1:] for w in str(best).split(" "))[:100]
+        return None
 
     def _get(self, url: str) -> dict:
         with self._lock:  # MusicBrainz rate limit: ~1 request/second
@@ -253,6 +266,18 @@ class TaggingService:
         if not recs and album:  # retry without the album, which is often what mismatches
             recs = self.client.search_recordings(title, artist or None)
         cands = rank_candidates(candidates_from_recordings(recs), tags)[:12]
+        # Genre: one extra lookup for the best match (search results carry no genres).
+        if cands and "genre" in cur["writable"]:
+            top = cands[0]["tags"]
+            try:
+                g = self.client.genre(top.get("musicbrainz_trackid"), top.get("musicbrainz_artistid"))
+            except TaggingError:
+                g = None
+            if g:
+                for c in cands:
+                    if c["tags"].get("musicbrainz_trackid") == top.get("musicbrainz_trackid") or \
+                       c["tags"].get("musicbrainz_artistid") == top.get("musicbrainz_artistid"):
+                        c["tags"]["genre"] = g
         for c in cands:
             c["tags"] = {k: v for k, v in c["tags"].items() if k in cur["writable"]}
             c["changes"] = {k: [tags.get(k), v] for k, v in c["tags"].items() if tags.get(k) != v}

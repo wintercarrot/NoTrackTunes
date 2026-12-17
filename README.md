@@ -49,8 +49,9 @@ call is gated behind a feature toggle and listed here:
 | Feature toggle    | External service          | What is sent                  | Status        |
 |-------------------|---------------------------|-------------------------------|---------------|
 | `downloads`       | YouTube (via yt-dlp)      | Your search queries; your IP  | ✅ yt-dlp     |
-|                   | Soulseek (via slskd)      | Your search queries           | planned       |
-| `tagging`         | MusicBrainz               | Title/artist/album you search for, only when you click Search | ✅ |
+|                   | Soulseek (via slskd)      | Your search queries           | ✅ slskd      |
+| `tagging`         | MusicBrainz               | Title/artist/album you search for, only when you click Search (+ the matched recording/artist ID, to get its genre) | ✅ |
+| `lyrics_online`   | LRCLIB (lrclib.net)       | Artist, title, album and length of a song without lyrics, only when you open its lyrics (or download it to the phone) | ✅ |
 | `scrobbling`      | ListenBrainz              | Tracks you listen to (title, artist, album, duration, MB ID) + your token | ✅ |
 | `recommendations` | ListenBrainz              | Your public username only; no listening data | ✅ |
 | `multiroom`       | Your local Snapcast server | Audio stream (local network only) | ✅ |
@@ -95,8 +96,11 @@ per-field diff, and write only the fields you tick. You can also edit tags manua
 - **Every change is reversible.** The old values are read from the file and saved before
   each write. The **Tag history** view reverts any change. If you edited the tags again
   since, it warns you before overwriting.
+- **Genre:** MusicBrainz search results have no genres, so for the best match one more request
+  fetches the recording's genres (or the artist's, if the recording has none) and proposes the most
+  voted one, e.g. "Alternative Rock". Like every other field you can untick it.
 - Only these fields are ever touched: title, artist, album, album artist, date, track/disc
-  number, and MusicBrainz IDs (MB IDs aren't supported in WAV/AIFF). All other tags and
+  number, genre, and MusicBrainz IDs (MB IDs aren't supported in WAV/AIFF). All other tags and
   embedded art are left exactly as they were.
 - MusicBrainz requests use HTTPS, MusicBrainz's 1 request/second limit, automatic
   backoff when it's busy, and a generic User-Agent with no personal info.
@@ -340,7 +344,12 @@ Playlists tab (play, shuffle, download). "Save as playlist" freezes the current 
 
 🎤 in the web player, **Lyrics** in the app's big player. Lyrics come only from your files: a `.lrc` file with the same
 name next to the song, or lyrics embedded in the tags (ID3 USLT/SYLT, Vorbis `LYRICS`, MP4 `©lyr`). Synced lyrics follow
-the music (tap a line to jump there). Nothing is fetched online. Downloaded songs keep their lyrics on the phone.
+the music (tap a line to jump there). Downloaded songs keep their lyrics on the phone.
+
+Optional, off by default: turn on **Lyrics from LRCLIB** (`lyrics_online`) in Settings. When a song has no lyrics of its
+own, NoTrackTunes asks [LRCLIB](https://lrclib.net) (free, open, no account) once, sending only artist, title, album and
+length, and saves the answer as a `.lrc` next to the song (or in the data folder if the music folder isn't writable).
+After that it works offline. Songs LRCLIB doesn't know are asked again after two weeks at the earliest.
 
 ### Soulseek (via slskd)
 
@@ -353,7 +362,7 @@ a VPN), and what you search for and download. NoTrackTunes itself only talks to 
 ## Search
 
 One search box finds everything at once — artists, albums, genres, playlists (also smart ones) and songs — in the web UI
-and above every tab in the app. Case and accents don't matter ("beyonce" finds "Beyoncé"), every word must match somewhere
+(except on the Settings page) and on the Library, Albums and Playlists tabs in the app. Case and accents don't matter ("beyonce" finds "Beyoncé"), every word must match somewhere
 ("radiohead ok" finds the album *OK Computer*), and the best matches come first. In the app it also works offline.
 
 ## Desktop apps
