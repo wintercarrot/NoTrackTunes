@@ -453,6 +453,14 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
         # Range requests for seeking; short private caching lets clients preload the next song (gapless-ish).
         return FileResponse(path, media_type=mime, headers={"Cache-Control": "private, max-age=3600"})
 
+    @app.get("/api/tracks/{track_id}/lyrics", dependencies=auth)
+    def lyrics(track_id: int):
+        from .lyrics import lyrics_for
+        found = lyrics_for(_track_path(track_id))
+        if found is None:
+            raise HTTPException(404, "No lyrics in this file")
+        return found
+
     @app.get("/api/tracks/{track_id}/cover", dependencies=auth)
     def cover(track_id: int):
         art = artwork.get(_track_path(track_id))

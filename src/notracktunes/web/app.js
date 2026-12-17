@@ -1131,10 +1131,45 @@ function playIndex(i, startAt = 0, autoplay = true) {
   $("#np-artist").textContent = [t.artist, t.album].filter(Boolean).join(" — ");
   document.title = `${t.title} · NoTrackTunes`;
   setCover(`/api/tracks/${t.id}/cover`);
+  loadLyrics(t.id);
   if ("mediaSession" in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: t.title ?? "", artist: t.artist ?? "", album: t.album ?? "" });
   api("/queue", { method: "PUT", body: { track_ids: state.queue.map((x) => x.id), current: i } }).catch(() => {});
   if (["queue", "tracks", "playlist"].includes(state.view)) highlightPlaying();
 }
+// ---- lyrics (only from the song's own file / .lrc next to it) ----
+let lyrics = null, lyricsFor = null, lyricLine = -1;
+async function loadLyrics(id) {
+  lyricsFor = id; lyrics = null; lyricLine = -1;
+  if ($("#lyrics").hidden) return;
+  const body = $("#lyrics-body");
+  body.replaceChildren(el("p", { class: "hint" }, "…"));
+  try { lyrics = await api(`/tracks/${id}/lyrics`); } catch { lyrics = null; }
+  if (lyricsFor !== id) return;
+  if (!lyrics) return body.replaceChildren(el("p", { class: "hint" },
+    "No lyrics in this file. Add them to the file's tags, or put a .lrc file with the same name next to it."));
+  if (lyrics.synced) {
+    body.replaceChildren(...lyrics.synced.map((l, i) => el("p", { class: "lyric", "data-i": String(i), onclick: () => { audio.currentTime = l.t; } }, l.line || "♪")));
+  } else body.replaceChildren(...lyrics.plain.split("\n").map((l) => el("p", {}, l)));
+}
+audio.addEventListener("timeupdate", () => {
+  if (!lyrics?.synced || $("#lyrics").hidden) return;
+  const t = audio.currentTime + 0.2;
+  let i = -1;
+  for (let k = 0; k < lyrics.synced.length && lyrics.synced[k].t <= t; k++) i = k;
+  if (i === lyricLine) return;
+  lyricLine = i;
+  $("#lyrics-body").querySelectorAll(".lyric.on").forEach((e) => e.classList.remove("on"));
+  const cur = $("#lyrics-body").querySelector(`.lyric[data-i="${i}"]`);
+  if (cur) { cur.classList.add("on"); cur.scrollIntoView({ block: "center", behavior: "smooth" }); }
+});
+$("#lyrics-btn").addEventListener("click", () => {
+  const box = $("#lyrics"); box.hidden = !box.hidden;
+  const id = state.queue[state.current]?.id;
+  if (!box.hidden && id) loadLyrics(id);
+  else if (!box.hidden) $("#lyrics-body").replaceChildren(el("p", { class: "hint" }, "Play a song to see its lyrics."));
+});
+$("#lyrics-close").addEventListener("click", () => { $("#lyrics").hidden = true; });
+
 function highlightPlaying() {
   const id = state.queue[state.current]?.id;
   document.querySelectorAll("tr.track").forEach((tr, i) => tr.classList.toggle("playing", state.list[i]?.id === id));

@@ -332,3 +332,9 @@ Sidebar → **Smart playlists +**: combine rules (artist, album, genre, year, le
 *last played more than N days ago / never*, …), pick an order (random, most played, recently added, …) and an optional
 limit. The live preview shows how many songs match. Smart playlists update themselves; they also appear in the app's
 Playlists tab (play, shuffle, download). "Save as playlist" freezes the current songs into a normal playlist.
+
+### Lyrics
+
+🎤 in the web player, **Lyrics** in the app's big player. Lyrics come only from your files: a `.lrc` file with the same
+name next to the song, or lyrics embedded in the tags (ID3 USLT/SYLT, Vorbis `LYRICS`, MP4 `©lyr`). Synced lyrics follow
+the music (tap a line to jump there). Nothing is fetched online. Downloaded songs keep their lyrics on the phone.

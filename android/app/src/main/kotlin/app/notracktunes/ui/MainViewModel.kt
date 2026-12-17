@@ -37,6 +37,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var detail by mutableStateOf<PlaylistDetail?>(null); private set
     var smartLists by mutableStateOf<List<app.notracktunes.data.SmartPlaylist>>(emptyList()); private set
     var smartDetail by mutableStateOf<app.notracktunes.data.SmartDetail?>(null); private set
+    suspend fun lyrics(trackId: Int) = app.lyrics.get(api(), trackId)
     fun openSmart(id: Int) = launchSafe { smartDetail = api()?.smart(id) }
     var albumTracks by mutableStateOf<List<Track>>(emptyList()); private set
     var artists by mutableStateOf<List<String>>(emptyList()); private set

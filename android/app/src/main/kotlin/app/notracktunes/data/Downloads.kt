@@ -157,7 +157,11 @@ class Downloads(private val context: Context, private val http: OkHttpClient) {
             val result = runCatching { fetch(api, next) }
             val uri = result.getOrNull()
             when {
-                uri != null -> update { s -> s.copy(entries = s.entries + (next.id to Entry(uri.toString(), next)), queue = s.queue.drop(1)) }
+                uri != null -> {
+                    update { s -> s.copy(entries = s.entries + (next.id to Entry(uri.toString(), next)), queue = s.queue.drop(1)) }
+                    // Lyrics too, so they show offline.
+                    runCatching { kotlinx.coroutines.runBlocking { (context.applicationContext as app.notracktunes.NttApp).lyrics.fetch(api, next.id) } }
+                }
                 result.exceptionOrNull() is java.io.IOException -> { current = null; publish(); return false } // network: retry later
                 else -> update { s -> s.copy(queue = s.queue.drop(1), failed = s.failed + 1) }              // e.g. 404: skip
             }

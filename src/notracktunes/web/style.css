@@ -117,6 +117,13 @@ button.primary { background: var(--accent); color: #fff; }
 body.embedded #player { display: none; }
 
 .settings img.qr{width:240px;height:240px;background:#fff;border-radius:8px;display:block;margin:12px 0}
-.settings .device-row{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--line, #333)}
+.settings .device-row{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--row)}
 .smart-rule{display:flex;gap:8px;align-items:center;margin:6px 0;flex-wrap:wrap}
 .smart-rule select,.smart-rule input{width:auto;min-width:120px}
+#lyrics{position:fixed;right:16px;bottom:96px;width:min(380px,90vw);max-height:60vh;overflow:auto;z-index:20;
+  background:var(--panel,#1c1c1f);border:1px solid var(--row);border-radius:12px;padding:12px 16px;box-shadow:0 8px 30px #0008}
+#lyrics .lyrics-head{display:flex;justify-content:space-between;align-items:center;position:sticky;top:-12px;background:inherit;padding:4px 0}
+#lyrics p{margin:6px 0;line-height:1.4}
+#lyrics .lyric{opacity:.55;cursor:pointer;transition:opacity .2s}
+#lyrics .lyric.on{opacity:1;font-weight:600}
+body.embedded #lyrics{display:none}

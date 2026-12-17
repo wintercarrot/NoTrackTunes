@@ -59,6 +59,8 @@
     <div id="content"></div>
   </main>
 
+  <aside id="lyrics" hidden><div class="lyrics-head"><strong>Lyrics</strong><button id="lyrics-close" class="small" title="Close">✕</button></div>
+    <div id="lyrics-body"></div></aside>
   <footer id="player">
     <img id="np-cover" alt="" hidden>
     <div id="now-playing"><strong id="np-title">Nothing playing</strong><span id="np-artist"></span>
@@ -75,6 +77,7 @@
     </div>
     <div id="output-wrap">
       <input id="volume" type="range" min="0" max="1" step="0.01" value="1" title="Volume">
+      <button id="lyrics-btn" class="small" title="Lyrics (from your files)">🎤</button>
       <button id="output" title="Choose where to play">🔊 This browser</button>
     </div>
     <audio id="audio" preload="auto"></audio>

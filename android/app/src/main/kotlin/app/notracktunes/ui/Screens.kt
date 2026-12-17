@@ -317,6 +317,7 @@ fun PlayerScreen(player: PlayerConnection, vm: MainViewModel, onClose: () -> Uni
     if (showDevices) DevicesDialog(vm, player) { showDevices = false }
     val remote = rememberRemote(vm, player)
     if (remote != null) { RemotePlayerScreen(vm, remote, onClose) { showDevices = true }; return }
+    val lyricsToggle = rememberSaveable { mutableStateOf(false) }
     var dragging by remember { mutableStateOf(false) }
     var dragValue by remember { mutableFloatStateOf(0f) }
     val c = player.controller
@@ -324,11 +325,27 @@ fun PlayerScreen(player: PlayerConnection, vm: MainViewModel, onClose: () -> Uni
         horizontalAlignment = Alignment.CenterHorizontally) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             IconButton(onClick = onClose) { Icon(Icons.Filled.KeyboardArrowDown, "Close") }
-            if (!vm.localOnly) TextButton(onClick = { showDevices = true }) { Icon(Icons.Filled.Devices, null); Spacer(Modifier.width(6.dp)); Text("Devices") }
+            Row {
+                if (!vm.localOnly) TextButton(onClick = { lyricsToggle.value = !lyricsToggle.value }) { Text(if (lyricsToggle.value) "Cover" else "Lyrics") }
+                if (!vm.localOnly) TextButton(onClick = { showDevices = true }) { Icon(Icons.Filled.Devices, null); Spacer(Modifier.width(6.dp)); Text("Devices") }
+            }
         }
-        Spacer(Modifier.weight(1f))
-        Cover(player.artworkUri, Modifier.size(280.dp), player.artworkData)
-        Spacer(Modifier.height(32.dp))
+        val showLyrics = lyricsToggle.value
+        val trackId = player.currentId?.toIntOrNull()
+        var lyrics by remember { mutableStateOf<app.notracktunes.data.Lyrics?>(null) }
+        var lyricsLoaded by remember { mutableStateOf(false) }
+        LaunchedEffect(trackId, showLyrics) {
+            lyricsLoaded = false; lyrics = null
+            if (showLyrics && trackId != null) lyrics = vm.lyrics(trackId)
+            lyricsLoaded = true
+        }
+        if (showLyrics) {
+            LyricsView(lyrics, lyricsLoaded, trackId != null, player.position, Modifier.weight(1f).fillMaxWidth()) { ms -> c?.seekTo(ms); player.refresh() }
+        } else {
+            Spacer(Modifier.weight(1f))
+            Cover(player.artworkUri, Modifier.size(280.dp), player.artworkData)
+        }
+        Spacer(Modifier.height(if (showLyrics) 12.dp else 32.dp))
         Text(player.title ?: "Nothing playing", style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
         Text(listOfNotNull(player.artist, player.album).joinToString(" — "), color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -357,6 +374,32 @@ fun PlayerScreen(player: PlayerConnection, vm: MainViewModel, onClose: () -> Uni
             Icon(Icons.AutoMirrored.Filled.VolumeUp, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.weight(1.5f))
+    }
+}
+
+/** Lyrics from the song's file; synced lines follow the music and can be tapped to jump there. */
+@Composable
+private fun LyricsView(lyrics: app.notracktunes.data.Lyrics?, loaded: Boolean, hasTrack: Boolean, positionMs: Long, modifier: Modifier, seek: (Long) -> Unit) {
+    val synced = lyrics?.synced
+    val current = synced?.let { s -> s.indexOfLast { it.t * 1000 <= positionMs + 200 } } ?: -1
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    LaunchedEffect(current) { if (current > 2) listState.animateScrollToItem(current - 2) else if (current >= 0) listState.animateScrollToItem(0) }
+    Box(modifier, contentAlignment = Alignment.Center) {
+        when {
+            !hasTrack -> Text("Nothing playing", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            !loaded -> androidx.compose.material3.CircularProgressIndicator()
+            lyrics == null -> Text("No lyrics in this file.\nAdd them to the song's tags, or put a .lrc file with the same name next to it.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            synced != null -> LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                itemsIndexed(synced) { i, l ->
+                    Text(l.line.ifBlank { "♪" }, Modifier.fillMaxWidth().clickable { seek((l.t * 1000).toLong()) }.padding(vertical = 6.dp),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = if (i == current) FontWeight.Bold else FontWeight.Normal,
+                        color = if (i == current) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
+                }
+            }
+            else -> Text(lyrics.plain ?: "", Modifier.fillMaxSize().verticalScroll(rememberScrollState()), style = MaterialTheme.typography.bodyLarge)
+        }
     }
 }
 
