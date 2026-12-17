@@ -36,7 +36,8 @@ from .db import Database
 from .scanner import scan_library
 
 SESSION_COOKIE = "ntt_session"
-TRACK_COLUMNS = "id, title, artist, album, albumartist, genre, year, track_no, disc_no, duration, format, plays"
+TRACK_COLUMNS = ("id, title, artist, album, albumartist, genre, year, track_no, disc_no, duration, format, plays, "
+                 "rg_track_gain, rg_album_gain, rg_track_peak, rg_album_peak")
 SEARCH_FIELDS = ("title", "artist", "album", "albumartist", "genre")
 MIME = {
     "mp3": "audio/mpeg", "flac": "audio/flac", "ogg": "audio/ogg", "oga": "audio/ogg",
@@ -391,7 +392,8 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
     def stream(track_id: int):
         path = _track_path(track_id)
         mime = MIME.get(path.suffix.lower().lstrip("."), "application/octet-stream")
-        return FileResponse(path, media_type=mime)  # supports HTTP Range for seeking
+        # Range requests for seeking; short private caching lets clients preload the next song (gapless-ish).
+        return FileResponse(path, media_type=mime, headers={"Cache-Control": "private, max-age=3600"})
 
     @app.get("/api/tracks/{track_id}/cover", dependencies=auth)
     def cover(track_id: int):

@@ -184,3 +184,24 @@ def test_cover_art_embedded_and_folder(tmp_path):
     assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
     assert c.get(f"/api/tracks/{ids['Album c']}/cover").status_code == 404
     assert c.get("/api/albums/cover", params={"album": "Album a"}).status_code == 200
+
+
+def test_replaygain_tags_read(tmp_path):
+    import shutil, subprocess
+    import pytest
+    from mutagen.flac import FLAC
+    from mutagen.id3 import ID3, TXXX
+    from notracktunes.scanner import read_replaygain
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg needed")
+    mp3, flac = tmp_path / "a.mp3", tmp_path / "b.flac"
+    for f in (mp3, flac):
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=duration=1", str(f)], check=True)
+    t = ID3(mp3)
+    t.add(TXXX(desc="REPLAYGAIN_TRACK_GAIN", text=["-7.25 dB"])); t.add(TXXX(desc="replaygain_track_peak", text=["0.98"]))
+    t.add(TXXX(desc="REPLAYGAIN_ALBUM_GAIN", text=["nonsense"])); t.save()
+    f = FLAC(flac); f["REPLAYGAIN_ALBUM_GAIN"] = "+2.5 dB"; f["REPLAYGAIN_TRACK_GAIN"] = "-999 dB"; f.save()
+    a = read_replaygain(mp3)
+    assert a["rg_track_gain"] == -7.25 and a["rg_track_peak"] == 0.98 and a["rg_album_gain"] is None
+    b = read_replaygain(flac)
+    assert b["rg_album_gain"] == 2.5 and b["rg_track_gain"] is None  # out of range ignored

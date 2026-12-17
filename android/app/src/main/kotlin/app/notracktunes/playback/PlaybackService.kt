@@ -250,6 +250,11 @@ class PlaybackService : MediaLibraryService() {
             playedMs = 0; reported = false; startedAt = System.currentTimeMillis() / 1000.0
         }
 
+        // Volume leveling: re-evaluate when the file's tags become known.
+        override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
+            session?.player?.volume = ReplayGain.factor(tracks, ReplayGain.mode(this@PlaybackService))
+        }
+
         override fun onEvents(player: Player, events: Player.Events) {
             if (events.containsAny(Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION,
                     Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_VOLUME_CHANGED)) reportLive(player, force = true)

@@ -61,7 +61,8 @@ def read_tags(path: Path) -> dict:
     Falls back to the filename for the title so untagged files stay usable."""
     meta: dict = {"title": None, "artist": None, "album": None, "albumartist": None,
                   "genre": None, "year": None, "track_no": None, "disc_no": None,
-                  "duration": None, "format": path.suffix.lower().lstrip("."), "mb_recording_id": None}
+                  "duration": None, "format": path.suffix.lower().lstrip("."), "mb_recording_id": None,
+                  **read_replaygain(path)}
     audio = mutagen.File(path, easy=True)
     if audio is not None:
         tags = audio.tags
@@ -95,6 +96,44 @@ def read_tags(path: Path) -> dict:
     return meta
 
 
+_RG_KEYS = {"replaygain_track_gain": "rg_track_gain", "replaygain_album_gain": "rg_album_gain",
+            "replaygain_track_peak": "rg_track_peak", "replaygain_album_peak": "rg_album_peak"}
+_NUMBER = re.compile(r"^\s*([+-]?\d{1,3}(?:\.\d+)?)")
+
+
+def read_replaygain(path: Path) -> dict:
+    """ReplayGain values (gain in dB, peak as linear amplitude) from ID3 TXXX, Vorbis comments or MP4
+    freeform atoms. Out-of-range or malformed values are ignored."""
+    out = dict.fromkeys(_RG_KEYS.values())
+    try:
+        audio = mutagen.File(path)
+        tags = audio.tags if audio is not None else None
+        items = list(tags.items()) if tags is not None else []
+    except Exception:
+        return out
+    for key, value in items:
+        k = str(key).lower()
+        for prefix in ("txxx:", "----:com.apple.itunes:"):
+            if k.startswith(prefix):
+                k = k[len(prefix):]
+        col = _RG_KEYS.get(k)
+        if col is None:
+            continue
+        v = getattr(value, "text", value)
+        if isinstance(v, list):
+            v = v[0] if v else None
+        if isinstance(v, bytes):  # MP4 freeform
+            v = v.decode("utf-8", "replace")
+        m = _NUMBER.match(str(v))
+        if not m:
+            continue
+        num = float(m.group(1))
+        ok = (-60 <= num <= 30) if col.endswith("gain") else (0 < num <= 10)
+        if ok:
+            out[col] = num
+    return out
+
+
 def iter_audio_files(root: Path):
     # followlinks=False: don't escape the library root via symlinked dirs.
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
@@ -109,15 +148,18 @@ def iter_audio_files(root: Path):
 
 
 _UPSERT_SQL = """INSERT INTO tracks (path, mtime_ns, size, title, artist, album, albumartist, genre,
-                       year, track_no, disc_no, duration, format, mb_recording_id)
+                       year, track_no, disc_no, duration, format, mb_recording_id,
+                       rg_track_gain, rg_album_gain, rg_track_peak, rg_album_peak)
    VALUES (:path, :mtime_ns, :size, :title, :artist, :album, :albumartist, :genre,
-           :year, :track_no, :disc_no, :duration, :format, :mb_recording_id)
+           :year, :track_no, :disc_no, :duration, :format, :mb_recording_id,
+           :rg_track_gain, :rg_album_gain, :rg_track_peak, :rg_album_peak)
    ON CONFLICT(path) DO UPDATE SET
      mtime_ns=excluded.mtime_ns, size=excluded.size, title=excluded.title,
      artist=excluded.artist, album=excluded.album, albumartist=excluded.albumartist,
      genre=excluded.genre, year=excluded.year, track_no=excluded.track_no,
      disc_no=excluded.disc_no, duration=excluded.duration, format=excluded.format,
-     mb_recording_id=excluded.mb_recording_id"""
+     mb_recording_id=excluded.mb_recording_id, rg_track_gain=excluded.rg_track_gain,
+     rg_album_gain=excluded.rg_album_gain, rg_track_peak=excluded.rg_track_peak, rg_album_peak=excluded.rg_album_peak"""
 
 
 def _upsert(db: Database, key: str, st: os.stat_result, meta: dict) -> None:

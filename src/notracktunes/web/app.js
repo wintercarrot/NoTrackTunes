@@ -568,7 +568,7 @@ const remoteState = () => live.players.find((p) => p.id === live.target)?.state;
 function localState() {
   const t = state.queue[state.current];
   return { track_id: t?.id, title: t?.title, artist: t?.artist, album: t?.album, position: audio.currentTime || 0,
-           duration: audio.duration || t?.duration || 0, paused: audio.paused, volume: audio.volume, queue_index: state.current };
+           duration: audio.duration || t?.duration || 0, paused: audio.paused, volume: userVolume, queue_index: state.current };
 }
 let lastReport = 0, lastSave = 0;
 function reportState(force = true) {
@@ -594,14 +594,14 @@ async function handleCommand(c) {
     case "next": next(); break;
     case "prev": prev(); break;
     case "seek": audio.currentTime = c.position ?? 0; break;
-    case "volume": audio.volume = c.volume ?? 1; $("#volume").value = audio.volume; break;
+    case "volume": setUserVolume(c.volume ?? 1); $("#volume").value = userVolume; break;
     case "load": {
       const q = await api("/queue");  // the queue is shared on the server
       state.queue = q.tracks;
       // Playback was moved *to* this browser: stop showing/controlling the device it came from.
       if (live.target) { live.target = null; $("#output").classList.remove("remote"); $("#output").textContent = "🔊 This browser"; }
       playIndex(c.queue_index, c.position ?? 0, c.autoplay !== false);
-      $("#volume").value = audio.volume;
+      $("#volume").value = userVolume;
       break;
     }
   }
@@ -640,7 +640,7 @@ $("#output").addEventListener("click", (ev) => {
     const t = state.queue[state.current];
     $("#np-title").textContent = t?.title ?? "Nothing playing"; $("#np-artist").textContent = t?.artist ?? "";
     setCover(t ? `/api/tracks/${t.id}/cover` : null);
-    $("#play").textContent = audio.paused ? "▶" : "⏸"; $("#volume").value = audio.volume;
+    $("#play").textContent = audio.paused ? "▶" : "⏸"; $("#volume").value = userVolume;
   };
   const menu = el("div", { class: "menu" },
     el("small", {}, "Remote control: your devices"),
@@ -767,10 +767,25 @@ async function showSettings(banner) {
       el("div", { class: "hint" }, "Everything is off by default. With all of these off, NoTrackTunes makes no internet connections at all."),
       ...toggles),
     network,
+    playbackSection(),
     el("div", { class: "savebar" }, save, msg),
     el("p", { class: "hint" }, "Settings file: ", el("code", {}, st.config_path), " ",
       el("button", { class: "small", onclick: (e) => { e.preventDefault(); navigator.clipboard?.writeText(st.config_path); e.target.textContent = "Copied"; } }, "Copy path"),
       " (on a Mac this folder is hidden: in Finder press ⇧⌘G and paste the path)")));
+}
+
+// Per-browser playback options (stored in this browser only).
+function playbackSection() {
+  const sel = el("select", {},
+    ...[["off", "Off"], ["track", "Per song (best for shuffle)"], ["album", "Per album (keeps album dynamics)"]]
+      .map(([v, l]) => el("option", { value: v, ...(rgMode() === v ? { selected: "" } : {}) }, l)));
+  sel.addEventListener("change", () => {
+    localStorage.setItem("replaygain", sel.value);
+    rgFactor = gainFor(state.queue[state.current]); applyVolume();
+  });
+  return el("section", {}, el("h4", {}, "Playback (this browser)"),
+    el("label", {}, "Volume leveling (ReplayGain)"), sel,
+    el("div", { class: "hint" }, "Uses the ReplayGain tags in your files so songs play at a similar loudness. Applies immediately; files without tags play unchanged."));
 }
 
 // "Access from other devices": host/port/token. Editable only in a browser on the server's own computer.
@@ -831,6 +846,31 @@ async function setQueue(ids, current, autoplay = false) {
   state.queue = q.tracks; state.current = q.current;
   if (autoplay) playIndex(state.current); else if (state.view === "queue") show("queue");
 }
+// ---- volume + ReplayGain: audio.volume = your volume × the song's leveling factor ----
+let userVolume = 1, rgFactor = 1;
+const rgMode = () => localStorage.getItem("replaygain") ?? "track";   // off | track | album
+function gainFor(t) {
+  const mode = rgMode();
+  if (!t || mode === "off") return 1;
+  const gain = mode === "album" ? (t.rg_album_gain ?? t.rg_track_gain) : (t.rg_track_gain ?? t.rg_album_gain);
+  const peak = mode === "album" ? (t.rg_album_peak ?? t.rg_track_peak) : (t.rg_track_peak ?? t.rg_album_peak);
+  if (gain == null) return 1;
+  let f = Math.pow(10, gain / 20);
+  if (peak) f = Math.min(f, 1 / peak);  // never clip
+  return Math.min(1, f);                // the browser can't amplify above 100 %
+}
+function applyVolume() { audio.volume = Math.max(0, Math.min(1, userVolume * rgFactor)); }
+function setUserVolume(v) { userVolume = Math.max(0, Math.min(1, Number(v))); applyVolume(); localStorage.setItem("volume", userVolume); }
+
+// Preload the next song shortly before the end so the change-over is quick.
+let preloaded = null;
+audio.addEventListener("timeupdate", () => {
+  const nextT = state.queue[state.current + 1];
+  if (!nextT || !audio.duration || audio.duration - audio.currentTime > 15 || preloaded === nextT.id) return;
+  preloaded = nextT.id;
+  fetch(`/api/tracks/${nextT.id}/stream`, { headers: { Range: "bytes=0-524287" } }).catch(() => {});
+});
+
 const npCover = $("#np-cover");
 npCover.addEventListener("error", () => { npCover.hidden = true; });
 npCover.addEventListener("load", () => { npCover.hidden = false; });
@@ -850,6 +890,7 @@ function playIndex(i, startAt = 0, autoplay = true) {
   state.current = i;
   const t = state.queue[i];
   startListen(t);
+  rgFactor = gainFor(t); applyVolume();
   audio.src = `/api/tracks/${t.id}/stream`;
   if (startAt > 0) audio.addEventListener("loadedmetadata", () => { audio.currentTime = startAt; }, { once: true });
   if (autoplay) audio.play().catch(() => {});
@@ -895,7 +936,7 @@ $("#progress").addEventListener("input", (e) => {
 });
 $("#volume").addEventListener("input", (e) => {
   if (live.target) return sendCmd("volume", { volume: Number(e.target.value) });
-  audio.volume = e.target.value; localStorage.setItem("volume", e.target.value);
+  setUserVolume(e.target.value);
 });
 if ("mediaSession" in navigator) {
   navigator.mediaSession.setActionHandler("nexttrack", next);
@@ -930,8 +971,8 @@ async function loadStats() {
 
 async function boot() {
   const status = await fetch("/api/status").then((r) => r.json());
-  audio.volume = Number(localStorage.getItem("volume") ?? 1);
-  $("#volume").value = audio.volume;
+  setUserVolume(localStorage.getItem("volume") ?? 1);
+  $("#volume").value = userVolume;
   try {
     await loadStats();
   } catch (e) { if (e.message === "auth") return; throw e; }

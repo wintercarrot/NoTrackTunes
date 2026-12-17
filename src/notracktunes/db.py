@@ -76,6 +76,10 @@ class Database:
             self._conn.execute("ALTER TABLE tracks ADD COLUMN mb_recording_id TEXT")
             self._conn.execute("UPDATE tracks SET mtime_ns = 0")  # force re-read on next scan
         self._conn.execute("CREATE INDEX IF NOT EXISTS idx_tracks_mbid ON tracks(mb_recording_id)")
+        if "rg_track_gain" not in cols:
+            for c in ("rg_track_gain", "rg_album_gain", "rg_track_peak", "rg_album_peak"):
+                self._conn.execute(f"ALTER TABLE tracks ADD COLUMN {c} REAL")
+            self._conn.execute("UPDATE tracks SET mtime_ns = 0")  # re-read tags on next scan
         if "plays" not in cols:
             self._conn.execute("ALTER TABLE tracks ADD COLUMN plays INTEGER NOT NULL DEFAULT 0")
         pl_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(playlists)")}

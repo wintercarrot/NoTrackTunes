@@ -421,6 +421,23 @@ fun RemoteVolume(vm: MainViewModel, p: LivePlayer) {
     }
 }
 
+@Composable
+private fun VolumeLeveling() {
+    val context = LocalContext.current
+    var mode by remember { mutableStateOf(app.notracktunes.playback.ReplayGain.mode(context)) }
+    HorizontalDivider()
+    Text("Volume leveling (ReplayGain)", style = MaterialTheme.typography.titleSmall)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf("off" to "Off", "track" to "Per song", "album" to "Per album").forEach { (v, label) ->
+            androidx.compose.material3.FilterChip(selected = mode == v, label = { Text(label) }, onClick = {
+                mode = v; app.notracktunes.playback.ReplayGain.setMode(context, v)
+            })
+        }
+    }
+    Text("Uses the ReplayGain tags in your files so songs play at a similar loudness. Applies from the next song.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
 // ---------------------------------------------------------------- more (web UI)
 
 /** Same derivation as the server's session cookie (HMAC-SHA256(token, "ntt-session-v1")),
@@ -441,6 +458,7 @@ fun MoreTab(vm: MainViewModel, settings: ServerSettings, player: PlayerConnectio
             Text("Playing the music stored on this phone. Nothing is sent anywhere.")
             vm.stats?.let { Text("${it.tracks} tracks found on this phone") }
             OutlinedButton(onClick = { vm.refreshAll() }, Modifier.fillMaxWidth()) { Text("Rescan phone") }
+            VolumeLeveling()
             Button(onClick = { vm.disconnect() }, Modifier.fillMaxWidth()) { Text("Connect to a NoTrackTunes server") }
             Text("With a server you also get playlists, syncing, remote control between devices, tagging and downloads.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -460,6 +478,7 @@ fun MoreTab(vm: MainViewModel, settings: ServerSettings, player: PlayerConnectio
             Text("Tagging, downloads, duplicates, recommendations, sync status and ⚙ Settings live in the web interface.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             OutlinedButton(onClick = { vm.refreshAll() }, Modifier.fillMaxWidth()) { Text("Refresh library") }
+            VolumeLeveling()
             val downloaded by vm.downloads.ids.collectAsState()
             HorizontalDivider()
             Text("Music on this phone", style = MaterialTheme.typography.titleSmall)

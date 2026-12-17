@@ -286,3 +286,14 @@ The token is encrypted with the Android Keystore and only ever sent to the serve
 **Devices (in the full player):**
 - **Remote control & play elsewhere:** the phone shows up as a player on your other devices (browser 🔊 menu) and can control them. "Play there" / "Play here" moves playback at the same position. This always works and needs nothing extra.
 - **Multi-room speakers:** only if you enable the optional Snapcast feature; listed separately.
+
+**Also in the app:**
+- **Album art** from your files (embedded covers or `cover.jpg`/`folder.jpg` next to the music), also on the lock screen and in the notification. Nothing is looked up online.
+- **Downloads** keep running in the background (with a notification), wait for a network and retry. Turn on **"Keep downloaded on this phone"** on a playlist and new songs are fetched automatically.
+- **Playlists & queue:** long-press a song (or tap ⋮) for *Play next*, *Add to queue*, *Add to playlist* and *Download*. Playlists can be created, renamed, reordered and deleted; the queue can be reordered and cleared.
+- **Browse** by songs, albums, artists and genres.
+- **Volume:** the player has a volume slider (the phone's media volume), and **Devices** has a volume slider for each of your other devices.
+- **Android Auto / system media browser:** browse playlists, albums, artists and downloaded songs from the car.
+- **Volume leveling (ReplayGain):** off, per song or per album (More tab; in the web UI under ⚙ Settings → Playback). Uses the ReplayGain tags in your files, never amplifies, never clips. Playback is gapless where the files carry encoder delay info (MP3 LAME/AAC/FLAC/Opus).
+- The web interface in the **More** tab hides its own player and hands playback to the app.
+
