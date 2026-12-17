@@ -835,8 +835,18 @@ const npCover = $("#np-cover");
 npCover.addEventListener("error", () => { npCover.hidden = true; });
 npCover.addEventListener("load", () => { npCover.hidden = false; });
 function setCover(src) { if (src) npCover.src = src; else npCover.hidden = true; }
+// Inside the Android app's web view: the native player plays; this page only browses/edits.
+const EMBEDDED = /\bNoTrackTunesApp\b/.test(navigator.userAgent);
+if (EMBEDDED) document.body.classList.add("embedded");
+
 function playIndex(i, startAt = 0, autoplay = true) {
   if (!state.queue[i]) return;
+  if (EMBEDDED) {
+    // Save the queue on the server, then hand over to the app (it intercepts this link).
+    api("/queue", { method: "PUT", body: { track_ids: state.queue.map((x) => x.id), current: i } })
+      .then(() => { location.href = `ntt-app://play?index=${i}&position=${Math.floor(startAt)}`; }).catch(() => {});
+    return;
+  }
   state.current = i;
   const t = state.queue[i];
   startListen(t);
@@ -930,7 +940,7 @@ async function boot() {
   const t = state.queue[state.current];
   if (t) { $("#np-title").textContent = t.title ?? ""; $("#np-artist").textContent = t.artist ?? ""; }
   offerResume(q.position);
-  connectLive();
+  if (!EMBEDDED) connectLive();
   state.features = await api("/features");
   $("#nav-downloads").hidden = !state.features.downloads;
   $("#nav-taghistory").hidden = !state.features.tagging;

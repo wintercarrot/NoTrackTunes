@@ -191,7 +191,7 @@ fun MainScreen(vm: MainViewModel, player: PlayerConnection, settings: ServerSett
                 Tab.Albums -> AlbumsTab(vm, player)
                 Tab.Playlists -> PlaylistsTab(vm, player)
                 Tab.Queue -> QueueTab(player)
-                Tab.More -> MoreTab(vm, settings)
+                Tab.More -> MoreTab(vm, settings, player)
             }
             Column {
                 if (vm.serverOnline == false) Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
@@ -569,7 +569,7 @@ private fun sessionValue(token: String): String {
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun MoreTab(vm: MainViewModel, settings: ServerSettings) {
+fun MoreTab(vm: MainViewModel, settings: ServerSettings, player: PlayerConnection) {
     val context = LocalContext.current
     var showWeb by rememberSaveable { mutableStateOf(false) }
     if (!settings.hasServer) {
@@ -622,10 +622,17 @@ fun MoreTab(vm: MainViewModel, settings: ServerSettings) {
             this.settings.allowFileAccess = false       // no access to the phone's files
             this.settings.allowContentAccess = false
             this.settings.mediaPlaybackRequiresUserGesture = true
+            // Lets the page know it's inside the app: it hides its own player and hands playback to us.
+            this.settings.userAgentString = this.settings.userAgentString + " NoTrackTunesApp"
             webViewClient = object : WebViewClient() {
                 // Stay on the NoTrackTunes server; anything else opens in the normal browser.
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     val u = request.url
+                    if (u.scheme == "ntt-app") {  // "play this" from the web page -> native player
+                        if (u.host == "play") vm.playServerQueue(player, u.getQueryParameter("index")?.toIntOrNull() ?: 0,
+                            u.getQueryParameter("position")?.toLongOrNull() ?: 0)
+                        return true
+                    }
                     if (u.scheme == base.scheme && u.host == base.host && u.port == base.port) return false
                     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, u)) }
                     return true

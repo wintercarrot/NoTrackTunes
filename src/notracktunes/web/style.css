@@ -112,3 +112,6 @@ button.primary { background: var(--accent); color: #fff; }
 #np-cover { width: 48px; height: 48px; border-radius: 6px; object-fit: cover; }
 .tile .cover { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 6px; margin-bottom: 8px; background: var(--row); }
 .tile .cover.none { display: none; }
+
+/* In the Android app the native player takes over. */
+body.embedded #player { display: none; }

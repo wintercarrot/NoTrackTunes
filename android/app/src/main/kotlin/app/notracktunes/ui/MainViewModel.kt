@@ -128,6 +128,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Play the server's shared queue (set by the web page in the More tab) natively. */
+    fun playServerQueue(player: PlayerConnection, index: Int, positionSec: Long) = viewModelScope.launch {
+        val q = try { api()?.queue() } catch (e: ApiException) { error = e.message; null } ?: return@launch
+        if (q.tracks.isEmpty()) return@launch
+        serverQueue = q
+        target = null
+        player.play(q.tracks, index.coerceIn(q.tracks.indices), positionSec * 1000)
+    }
+
     fun shuffle(player: PlayerConnection, list: List<Track>) = play(player, list.shuffled(), 0)
 
     /** Handoff: load the server's queue at the saved position, paused, if nothing is loaded yet. */
