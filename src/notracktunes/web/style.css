@@ -96,7 +96,7 @@ button.primary { background: var(--accent); color: #fff; }
 .settings section { background: var(--panel); border-radius: 10px; padding: 14px 16px; margin-bottom: 12px; }
 .settings h4 { margin: 0 0 8px; color: var(--text); font-size: 15px; }
 .settings label { display: block; margin: 8px 0 2px; font-size: 13px; }
-.settings input[type=text], .settings input[type=password], .settings input[type=number], .settings textarea {
+.settings input[type=text], .settings input[type=password], .settings input[type=number], .settings textarea, .settings select {
   width: 100%; padding: 7px 9px; border-radius: 6px; border: 1px solid var(--row); background: var(--bg); font: inherit; color: inherit; }
 .settings textarea { min-height: 54px; resize: vertical; }
 .toggle { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-top: 1px solid var(--row); }

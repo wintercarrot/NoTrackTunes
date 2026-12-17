@@ -2,6 +2,8 @@ package app.notracktunes
 
 import android.app.Application
 import app.notracktunes.data.Api
+import app.notracktunes.data.LiveClient
+import app.notracktunes.data.NetPolicy
 import app.notracktunes.data.ServerSettings
 import app.notracktunes.data.SettingsRepo
 import kotlinx.coroutines.CoroutineScope
@@ -28,6 +30,10 @@ class NttApp : Application() {
             .followRedirects(false) // never forward credentials to another host
             .addInterceptor { chain ->
                 val req = chain.request()
+                if (!NetPolicy.cleartextAllowed(req.url)) {
+                    // Belt and braces: the network config permits http so private IPs work; block it for anything public.
+                    throw java.io.IOException("CLEARTEXT to a public address is not allowed: use https://")
+                }
                 val s = settings.value
                 val base = s?.let { Api.parseBase(it.baseUrl) }
                 val sameServer = base != null && req.url.scheme == base.scheme &&
@@ -38,6 +44,10 @@ class NttApp : Application() {
             }
             .build()
     }
+
+    val live: LiveClient by lazy { LiveClient(http.newBuilder().readTimeout(0, TimeUnit.SECONDS).pingInterval(30, TimeUnit.SECONDS).build()) }
+
+    val downloads: app.notracktunes.data.Downloads by lazy { app.notracktunes.data.Downloads(this, http, scope) }
 
     fun api(): Api? = settings.value?.let { s -> Api.parseBase(s.baseUrl)?.let { Api(it, http) } }
 

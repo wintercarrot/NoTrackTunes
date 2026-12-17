@@ -15,6 +15,7 @@ import hashlib
 import json
 import re
 import hmac
+import ipaddress
 import threading
 import time
 import uuid
@@ -495,18 +496,28 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
             after_change("queue")
         return _get_queue()
 
+    def _from_this_computer(request: Request) -> bool:
+        # proxy_headers is off, so this is the real TCP peer. (Behind a local reverse proxy such
+        # as `tailscale serve` every request looks local, but it still had to pass the token.)
+        try:
+            return ipaddress.ip_address(request.client.host).is_loopback if request.client else False
+        except ValueError:
+            return False
+
     # ---- settings (edit the config file from the UI, then restart) ---------
     if settings_path is not None:
         from .settings import SettingsError, get_settings, update_settings
 
         @app.get("/api/settings", dependencies=auth)
-        def settings_get():
-            return {**get_settings(settings_path), "can_restart": request_restart is not None}
+        def settings_get(request: Request):
+            return {**get_settings(settings_path), "can_restart": request_restart is not None,
+                    "network_editable": _from_this_computer(request)}
 
         @app.put("/api/settings", dependencies=auth)
-        def settings_put(body: SettingsIn):
+        def settings_put(body: SettingsIn, request: Request):
             try:
-                update_settings(settings_path, body.values, body.features)
+                update_settings(settings_path, body.values, body.features,
+                                allow_network=_from_this_computer(request))
             except SettingsError as e:
                 raise HTTPException(422, str(e))
             if request_restart is None:
@@ -539,13 +550,13 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
         return True
 
     @app.websocket("/api/live")
-    async def live(ws: WebSocket, name: str = "Browser"):
+    async def live(ws: WebSocket, name: str = "Browser", kind: str = "browser"):
         if not _ws_allowed(ws):
             await ws.close(code=1008)
             return
         await ws.accept()
         try:
-            await hub.handle_socket(ws, name)
+            await hub.handle_socket(ws, name, kind)
         except WebSocketDisconnect:
             pass
 

@@ -10,6 +10,8 @@ import app.notracktunes.NttApp
 import app.notracktunes.data.Album
 import app.notracktunes.data.Api
 import app.notracktunes.data.ApiException
+import app.notracktunes.data.LocalLibrary
+import app.notracktunes.data.NetPolicy
 import app.notracktunes.data.Playlist
 import app.notracktunes.data.PlaylistDetail
 import app.notracktunes.data.Queue
@@ -23,6 +25,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as NttApp
     private fun api(): Api? = app.api()
 
+    /** Offline mode: the phone's own music, no server at all. */
+    val localOnly: Boolean get() = app.settings.value?.let { it.localOnly && !it.hasServer } == true
+    private var localTracks: List<Track> = emptyList()
+
     var tracks by mutableStateOf<List<Track>>(emptyList()); private set
     var albums by mutableStateOf<List<Album>>(emptyList()); private set
     var playlists by mutableStateOf<List<Playlist>>(emptyList()); private set
@@ -33,6 +39,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var query by mutableStateOf(""); private set
     var loading by mutableStateOf(false); private set
     var error by mutableStateOf<String?>(null)
+    /** null = unknown yet. When false, the lists show the last loaded data plus downloaded tracks. */
+    var serverOnline by mutableStateOf<Boolean?>(null); private set
+    /** Device whose playback the phone is showing/controlling (null = this phone). */
+    var target by mutableStateOf<String?>(null)
+
+    val downloads get() = app.downloads
 
     private var searchJob: Job? = null
 
@@ -42,8 +54,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshAll() = launchSafe {
+        if (localOnly) {
+            localTracks = LocalLibrary.load(app)
+            tracks = LocalLibrary.search(localTracks, query)
+            albums = LocalLibrary.albums(localTracks)
+            playlists = emptyList()
+            stats = Stats(localTracks.size, localTracks.mapNotNull { it.artist }.distinct().size, albums.size)
+            return@launchSafe
+        }
         val a = api() ?: return@launchSafe
-        stats = a.stats()
+        try {
+            stats = a.stats()
+        } catch (e: ApiException) {
+            // Server unreachable: fall back to what's downloaded on the phone.
+            serverOnline = false
+            if (tracks.isEmpty()) {
+                tracks = app.downloads.tracks()
+                albums = LocalLibrary.albums(tracks)
+            }
+            return@launchSafe
+        }
+        serverOnline = true
         tracks = a.tracks(query)
         albums = a.albums()
         playlists = a.playlists()
@@ -55,17 +86,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
             delay(250)
+            if (localOnly) { tracks = LocalLibrary.search(localTracks, q); return@launch }
             try { tracks = api()?.tracks(q) ?: emptyList(); error = null } catch (e: ApiException) { error = e.message }
         }
     }
 
+    /** Cheap reachability check; reloads the library when the server comes back. */
+    fun ping() = viewModelScope.launch {
+        if (localOnly) return@launch
+        val a = api() ?: return@launch
+        val ok = try { a.status(); true } catch (_: ApiException) { false }
+        val wasOffline = serverOnline == false
+        serverOnline = ok
+        if (ok && wasOffline) refreshAll()
+    }
+
+    fun download(list: List<Track>) { api()?.let { app.downloads.download(it, list) } }
+    fun downloadAll() = viewModelScope.launch {
+        val a = api() ?: return@launch
+        try { app.downloads.download(a, a.allTracks()) } catch (e: ApiException) { error = e.message }
+    }
+
     fun openPlaylist(id: Int) = launchSafe { detail = api()?.playlist(id) }
-    fun openAlbum(album: String) = launchSafe { albumTracks = api()?.tracks(album = album) ?: emptyList() }
+    fun openAlbum(album: String) = launchSafe {
+        albumTracks = if (localOnly) localTracks.filter { it.album == album }.sortedBy { it.trackNo ?: 0 }
+                      else api()?.tracks(album = album) ?: emptyList()
+    }
 
     /** Play a list: update the shared server queue (so other devices see it) and play natively. */
     fun play(player: PlayerConnection, list: List<Track>, index: Int) {
         if (list.isEmpty()) return
         player.play(list, index)
+        target = null  // playing here now
+        if (localOnly) return
         viewModelScope.launch {
             try { serverQueue = api()?.setQueue(list.map { it.id }, index) } catch (_: ApiException) {}
         }
@@ -75,7 +128,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Handoff: load the server's queue at the saved position, paused, if nothing is loaded yet. */
     fun restoreQueue(player: PlayerConnection) = viewModelScope.launch {
-        if ((player.controller?.mediaItemCount ?: 0) > 0) return@launch
+        if (localOnly || (player.controller?.mediaItemCount ?: 0) > 0) return@launch
         val q = try { api()?.queue() } catch (_: ApiException) { null } ?: return@launch
         serverQueue = q
         if (q.tracks.isEmpty()) return@launch
@@ -87,6 +140,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun connect(url: String, token: String): String? {
         val base = Api.parseBase(url) ?: return "That doesn't look like a server address"
+        if (!NetPolicy.cleartextAllowed(base))
+            return "Plain http:// only works with an IP address on your home network or VPN (like 192.168.x.x or 10.x.x.x). For other addresses use https://"
         val probe = Api(base, okhttp3.OkHttpClient.Builder().followRedirects(false).addInterceptor { chain ->
             val r = chain.request()
             chain.proceed(if (token.isNotBlank()) r.newBuilder().header("Authorization", "Bearer $token").build() else r)
@@ -103,4 +158,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun disconnect() = viewModelScope.launch { app.settingsRepo.clear() }
+
+    fun useLocalOnly() = viewModelScope.launch { app.settingsRepo.useLocalOnly() }
+
+    // ---- remote control (live hub) ----
+    val livePlayers get() = app.live.players
+    val liveMe get() = app.live.me
+    fun remote(target: String, action: String) = app.live.command(target, action)
+    fun transfer(source: String, target: String) = app.live.transfer(source, target)
 }

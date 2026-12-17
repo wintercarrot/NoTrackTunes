@@ -590,7 +590,10 @@ async function handleCommand(c) {
     case "load": {
       const q = await api("/queue");  // the queue is shared on the server
       state.queue = q.tracks;
+      // Playback was moved *to* this browser: stop showing/controlling the device it came from.
+      if (live.target) { live.target = null; $("#output").classList.remove("remote"); $("#output").textContent = "🔊 This browser"; }
       playIndex(c.queue_index, c.position ?? 0, c.autoplay !== false);
+      $("#volume").value = audio.volume;
       break;
     }
   }
@@ -620,6 +623,7 @@ $("#output").addEventListener("click", (ev) => {
   document.querySelector(".menu")?.remove();
   const close = () => menu.remove();
   const others = live.players.filter((p) => p.id !== live.me);
+  const devices = others.filter((p) => p.kind !== "multiroom"), speakers = others.filter((p) => p.kind === "multiroom");
   const describe = (p) => p.state?.error ? "⚠ " + p.state.error : p.state?.title ? `${p.state.paused ? "paused" : "playing"}: ${p.state.title}` : "idle";
   const item = (label, sub, fn, sel = false) => el("button", { class: sel ? "sel" : "", onclick: () => { close(); fn(); } }, label, el("small", {}, sub ?? ""));
   const backToMe = () => {
@@ -629,21 +633,25 @@ $("#output").addEventListener("click", (ev) => {
     $("#play").textContent = audio.paused ? "▶" : "⏸"; $("#volume").value = audio.volume;
   };
   const menu = el("div", { class: "menu" },
-    el("small", {}, "Control"),
+    el("small", {}, "Remote control: your devices"),
     item("🔊 This browser", playerName(), backToMe, !live.target),
-    ...others.map((p) => item(`${p.kind === "multiroom" ? "🏠" : "📡"} ${p.name}`, describe(p), () => { live.target = p.id; renderOutput(); }, live.target === p.id)),
-    ...(others.length ? [el("hr"), el("small", {}, "Move playback")] : []),
-    ...others.filter(() => !audio.paused).map((p) => item(`→ to ${p.name}`, "continue there at the same position",
+    ...devices.map((p) => item(`${p.kind === "phone" ? "📱" : "📡"} ${p.name}`, describe(p), () => { live.target = p.id; renderOutput(); }, live.target === p.id)),
+    ...(devices.length ? [el("hr"), el("small", {}, "Move playback")] : []),
+    ...devices.filter(() => !audio.paused).map((p) => item(`→ to ${p.name}`, "continue there at the same position",
       () => { send({ type: "transfer", source: live.me, target: p.id }); live.target = p.id; renderOutput(); })),
-    ...others.filter((p) => p.state && !p.state.paused).map((p) => item(`← from ${p.name} to here`, "continue in this browser",
+    ...devices.filter((p) => p.state && !p.state.paused).map((p) => item(`← from ${p.name} to here`, "continue in this browser",
       () => { send({ type: "transfer", source: p.id, target: live.me }); backToMe(); })),
+    ...(speakers.length ? [el("hr"), el("small", {}, "Multi-room speakers (Snapcast)")] : []),
+    ...speakers.map((p) => item(`🏠 ${p.name}`, describe(p), () => { live.target = p.id; renderOutput(); }, live.target === p.id)),
+    ...speakers.filter(() => !audio.paused).map((p) => item(`→ to ${p.name}`, "play in sync on all speakers",
+      () => { send({ type: "transfer", source: live.me, target: p.id }); live.target = p.id; renderOutput(); })),
     el("hr"),
     item("✎ Rename this browser", playerName(), () => {
       const n = prompt("Name for this browser (shown on your other devices)", playerName());
       if (n?.trim()) { localStorage.setItem("playerName", n.trim().slice(0, 60)); send({ type: "rename", name: n.trim() }); }
     }),
   );
-  if (!others.length) menu.insertBefore(el("small", {}, "Open NoTrackTunes on another device to control it from here."), menu.children[2]);
+  if (!devices.length) menu.insertBefore(el("small", {}, "Open NoTrackTunes on another device (browser or the Android app) to control it from here."), menu.children[2]);
   const r = ev.currentTarget.getBoundingClientRect();
   menu.style.right = Math.max(8, innerWidth - r.right) + "px";
   menu.style.bottom = (innerHeight - r.top + 6) + "px";
@@ -667,7 +675,7 @@ const FEATURE_INFO = {
   recommendations: ["Recommendations", "Your ListenBrainz “Created for you” playlists.", "Sends only your public ListenBrainz username."],
   scrobbling: ["Scrobbling", "Send what you listen to to your ListenBrainz profile.", "Sends the tracks you play to listenbrainz.org."],
   sync: ["Sync between devices", "Sync playlists, queue, play counts and playback position via Syncthing.", "Stays between your own devices (Syncthing's encrypted connections). No server or account."],
-  multiroom: ["Multi-room", "Play in sync on your Snapcast speakers.", "Streams audio to your local Snapcast server only."],
+  multiroom: ["Multi-room speakers (Snapcast)", "Play perfectly in sync on several speakers at once. Needs a Snapcast server. Not needed for remote control or moving playback between your devices, which always work.", "Streams audio to your local Snapcast server only."],
 };
 
 async function showSettings(banner) {
@@ -719,6 +727,7 @@ async function showSettings(banner) {
     if (!locked.library_paths) values.library_paths = libs.value.split("\n").map((x) => x.trim()).filter(Boolean);
     for (const [k, i] of Object.entries(inputs)) if (!locked[k]) values[k] = i.value.trim() || null;
     if (values.snapcast_port != null) values.snapcast_port = Number(values.snapcast_port);
+    if (values.port != null) values.port = Number(values.port);
     for (const [k, i] of Object.entries(secretInputs)) {
       if (locked[k]) continue;
       if (i.dataset.clear) values[k] = null; else if (i.value.trim()) values[k] = i.value.trim();
@@ -730,11 +739,15 @@ async function showSettings(banner) {
       const r = await api("/settings", { method: "PUT", body: { values, features } });
       if (!r.restarting) { msg.textContent = "Saved. Restart NoTrackTunes to apply."; save.disabled = false; return; }
       msg.textContent = "Saved. Restarting…";
+      const newPort = values.port && String(values.port) !== location.port ? values.port : null;
+      if (newPort) { setTimeout(() => { location.port = String(newPort); }, 2500); return; }
       await waitForRestart();
+      if (values.api_token) await api("/session", { method: "POST", body: { token: values.api_token } }).catch(() => {});
       location.reload();
     } catch (err) { msg.className = "error"; msg.textContent = err.message; save.disabled = false; }
   } }, "Save & apply");
 
+  const network = networkSection(st, v, locked, inputs, secretInputs, lockNote);
   $("#content").replaceChildren(el("div", { class: "settings" },
     ...(banner ? [el("div", { class: "banner" }, banner)] : []),
     el("section", {}, el("h4", {}, "Music folders"),
@@ -743,8 +756,44 @@ async function showSettings(banner) {
     el("section", {}, el("h4", {}, "Features"),
       el("div", { class: "hint" }, "Everything is off by default. With all of these off, NoTrackTunes makes no internet connections at all."),
       ...toggles),
+    network,
     el("div", { class: "savebar" }, save, msg),
-    el("p", { class: "hint" }, `Saved to ${st.config_path}. Network access (host, port, access token, TLS) can only be changed in that file, for safety.`)));
+    el("p", { class: "hint" }, "Settings file: ", el("code", {}, st.config_path), " ",
+      el("button", { class: "small", onclick: (e) => { e.preventDefault(); navigator.clipboard?.writeText(st.config_path); e.target.textContent = "Copied"; } }, "Copy path"),
+      " (on a Mac this folder is hidden: in Finder press ⇧⌘G and paste the path)")));
+}
+
+// "Access from other devices": host/port/token. Editable only in a browser on the server's own computer.
+function networkSection(st, v, locked, inputs, secretInputs, lockNote) {
+  const sec = el("section", {}, el("h4", {}, "Access from other devices (phone app, VPN, other computers)"));
+  if (!st.network_editable) {
+    sec.append(el("div", { class: "hint" }, "For safety this can only be changed in a browser on the computer NoTrackTunes runs on."));
+    return sec;
+  }
+  const open = !["127.0.0.1", "localhost", "::1", null, undefined, ""].includes(v.host);
+  const mode = el("select", locked.host ? { disabled: "" } : {},
+    el("option", { value: "127.0.0.1", ...(open ? {} : { selected: "" }) }, "Only this computer (most private)"),
+    el("option", { value: "0.0.0.0", ...(v.host === "0.0.0.0" ? { selected: "" } : {}) }, "This computer and other devices (home network, WireGuard, Tailscale)"),
+    ...(open && v.host !== "0.0.0.0" ? [el("option", { value: v.host, selected: "" }, `Only on ${v.host}`)] : []));
+  const port = el("input", { type: "number", placeholder: "8411", value: v.port ?? "", ...(locked.port ? { disabled: "" } : {}) });
+  const token = el("input", { type: "text", autocomplete: "off", spellcheck: "false",
+    placeholder: st.secrets_set.api_token ? "•••••• saved (leave empty to keep)" : "required for other devices", ...(locked.api_token ? { disabled: "" } : {}) });
+  const gen = el("button", { class: "small", onclick: (e) => {
+    e.preventDefault();
+    token.value = [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  } }, "Generate");
+  const extra = el("div", {},
+    el("label", {}, "Access token (enter it in the phone app; keep it secret)", lockNote("api_token"), " ", gen), token,
+    el("div", { class: "hint" }, "Other devices connect to http://<this computer's IP>:" + (v.port ?? 8411) +
+      ". Plain http is fine inside WireGuard/Tailscale or your home Wi-Fi (the VPN encrypts it). Over the open internet use https."));
+  const sync = () => { extra.hidden = mode.value === "127.0.0.1"; };
+  mode.addEventListener("change", sync); sync();
+  inputs.host = { get value() { return mode.value; } };
+  inputs.port = port;
+  secretInputs.api_token = token;
+  sec.append(el("label", {}, "Who can connect", lockNote("host")), mode,
+    el("label", {}, "Port", lockNote("port")), port, extra);
+  return sec;
 }
 
 async function waitForRestart() {

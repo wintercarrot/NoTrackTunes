@@ -138,7 +138,7 @@ class Hub:
         return await self.command(target, {"action": "load", "queue_index": st["queue_index"],
                                            "position": pos, "autoplay": True})
 
-    async def handle_socket(self, ws, name: str) -> None:
+    async def handle_socket(self, ws, name: str, kind: str = "browser") -> None:
         """Lifecycle of one browser connection (both a controller and a player)."""
         pid = str(uuid.uuid4())
         box = _Outbox(asyncio.get_running_loop())
@@ -151,7 +151,7 @@ class Hub:
         box.put(json.dumps({"type": "welcome", "player_id": pid}))
         with self._lock:
             self.clients[pid] = box
-            self.players[pid] = {"name": name[:60] or "Browser", "kind": "browser",
+            self.players[pid] = {"name": name[:60] or "Browser", "kind": kind if kind in ("browser", "phone") else "browser",
                                  "state": {"paused": True, "updated": time.time()}, "outbox": box}
         self.broadcast()
         try:

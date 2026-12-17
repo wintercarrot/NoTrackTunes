@@ -17,7 +17,12 @@ data class Track(
     val duration: Double? = null,
     val format: String? = null,
     val plays: Int = 0,
+    /** Set for music stored on this phone (offline mode); never sent to a server. */
+    @kotlinx.serialization.Transient val localUri: String? = null,
 )
+
+/** Id used inside the player: "42" for a server track, "local:42" for a file on this phone. */
+val Track.mediaId: String get() = if (localUri != null) "local:$id" else id.toString()
 
 @Serializable
 data class Position(

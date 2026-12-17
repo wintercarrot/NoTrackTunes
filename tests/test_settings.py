@@ -37,8 +37,11 @@ def test_invalid_change_not_saved(tmp_path):
 
 def test_network_settings_not_editable(tmp_path):
     cfg = tmp_path / "config.toml"
-    for key in ("host", "api_token", "tls_cert", "data_dir", "port"):
+    for key in ("tls_cert", "data_dir"):
         with pytest.raises(SettingsError, match="Not editable"):
+            update_settings(cfg, {key: "x"}, env={})
+    for key in ("host", "api_token", "port"):  # only with allow_network (request from this computer)
+        with pytest.raises(SettingsError, match="computer"):
             update_settings(cfg, {key: "x"}, env={})
 
 
@@ -93,3 +96,36 @@ def test_settings_api(tmp_path):
 def test_settings_api_absent_without_path(tmp_path):
     c = TestClient(create_app(Config(library_paths=(), data_dir=tmp_path / "d"), Database(":memory:")))
     assert c.get("/api/settings").status_code == 404
+
+
+def test_network_fields_only_from_this_computer(tmp_path):
+    from notracktunes.settings import SettingsError, get_settings, update_settings
+    music = tmp_path / "m"; music.mkdir()
+    cfg = tmp_path / "c.toml"
+    update_settings(cfg, {"library_paths": [str(music)]}, env={})
+    with pytest.raises(SettingsError, match="computer"):
+        update_settings(cfg, {"host": "0.0.0.0", "api_token": "x" * 20}, env={})
+    with pytest.raises(SettingsError, match="token"):  # validation still applies
+        update_settings(cfg, {"host": "0.0.0.0"}, env={}, allow_network=True)
+    update_settings(cfg, {"host": "0.0.0.0", "port": 8500, "api_token": "y" * 24}, env={}, allow_network=True)
+    st = get_settings(cfg, env={})
+    assert st["values"]["host"] == "0.0.0.0" and st["values"]["port"] == 8500
+    assert st["secrets_set"]["api_token"] and "api_token" not in st["values"]
+    assert cfg.stat().st_mode & 0o777 == 0o600
+
+
+def test_network_settings_api_requires_loopback_peer(tmp_path):
+    from fastapi.testclient import TestClient
+    from notracktunes.api import create_app
+    from notracktunes.config import load_config
+    music = tmp_path / "m"; music.mkdir()
+    cfg = tmp_path / "c.toml"
+    cfg.write_text(f'library_paths = ["{music}"]\ndata_dir = "{tmp_path / "d"}"\n')
+    app = create_app(load_config(cfg, {}), settings_path=cfg)
+    body = {"values": {"host": "0.0.0.0", "api_token": "z" * 24}}
+    remote = TestClient(app, client=("192.168.1.50", 5000))
+    assert remote.get("/api/settings").json()["network_editable"] is False
+    assert remote.put("/api/settings", json=body).status_code == 422
+    local = TestClient(app, client=("127.0.0.1", 5000))
+    assert local.get("/api/settings").json()["network_editable"] is True
+    assert local.put("/api/settings", json=body).status_code == 200

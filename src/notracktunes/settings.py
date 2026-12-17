@@ -1,8 +1,8 @@
 """In-app settings: read/write the config file from the web UI.
 
 - Only the fields below are editable from the UI. Network exposure (host, port,
-  api_token, TLS) and data_dir stay file/env-only on purpose, so a browser
-  session can never open the server up to the network.
+  api_token) is editable only from a browser on this computer itself (see
+  NETWORK_FIELDS and the API's loopback check); TLS and data_dir stay file/env-only.
 - Environment variables still take precedence; such fields are reported as locked.
 - Secrets are write-only: the API only says whether they are set.
 - A change is validated with the real config loader *before* it is saved.
@@ -29,7 +29,12 @@ FIELDS: dict[str, tuple[str, str]] = {
     "syncthing_api_key": ("secret", f"{ENV_PREFIX}SYNCTHING_API_KEY"),
     "snapcast_host": ("str", f"{ENV_PREFIX}SNAPCAST_HOST"),
     "snapcast_port": ("int", f"{ENV_PREFIX}SNAPCAST_PORT"),
+    "host": ("str", f"{ENV_PREFIX}HOST"),
+    "port": ("int", f"{ENV_PREFIX}PORT"),
+    "api_token": ("secret", f"{ENV_PREFIX}API_TOKEN"),
 }
+# Opening the server to other devices: only allowed from the computer it runs on.
+NETWORK_FIELDS = frozenset({"host", "port", "api_token"})
 FEATURES = tuple(Features.__dataclass_fields__)
 
 
@@ -90,7 +95,10 @@ def _clean(name: str, kind: str, value):
         return value.strip() or None
     if kind == "int":
         try:
-            return int(value)
+            n = int(value)
+            if name == "port" and not 1 <= n <= 65535:
+                raise ValueError
+            return n
         except (TypeError, ValueError):
             raise SettingsError(f"{name} must be a number") from None
     if not isinstance(value, str):
@@ -102,7 +110,7 @@ def _clean(name: str, kind: str, value):
 
 
 def update_settings(path: Path, values: dict | None = None, features: dict | None = None,
-                    env: dict[str, str] | None = None) -> None:
+                    env: dict[str, str] | None = None, allow_network: bool = False) -> None:
     """Apply changes, validate with the real loader, then save atomically.
 
     values: {field: new value}. For secrets, omit to keep, null/"" to clear.
@@ -113,6 +121,10 @@ def update_settings(path: Path, values: dict | None = None, features: dict | Non
         if name not in FIELDS:
             raise SettingsError(f"Not editable here: {name}")
         kind, var = FIELDS[name]
+        if name in NETWORK_FIELDS and not allow_network:
+            if name == "api_token" or data.get(name) != value:
+                raise SettingsError("Network access can only be changed from the computer NoTrackTunes runs on")
+            continue
         if var in env:
             raise SettingsError(f"{name} is set by the environment variable {var}")
         cleaned = _clean(name, kind, value)

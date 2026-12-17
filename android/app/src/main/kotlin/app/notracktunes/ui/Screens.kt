@@ -7,7 +7,21 @@ import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.material3.AlertDialog
+import androidx.compose.runtime.collectAsState
+import androidx.core.content.ContextCompat
+import app.notracktunes.data.LivePlayer
+import app.notracktunes.data.mediaId
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +35,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
@@ -113,8 +128,15 @@ fun ConnectScreen(vm: MainViewModel) {
         }, enabled = !busy && url.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text(if (busy) "Connecting…" else "Connect") }
         err?.let { Spacer(Modifier.height(12.dp)); Text(it, color = MaterialTheme.colorScheme.error) }
         Spacer(Modifier.height(20.dp))
-        Text("🔒 The token is stored encrypted on this phone and only ever sent to this server. " +
-            "Connections must use https:// (plain http only to this phone itself).",
+        Text("🔒 The token is stored encrypted on this phone and only ever sent to this server.\n" +
+            "Over WireGuard, Tailscale or your home Wi-Fi you can use the plain IP, e.g. http://10.0.0.2:8411 " +
+            "(the VPN encrypts it). For anything else use https://.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(28.dp))
+        HorizontalDivider()
+        Spacer(Modifier.height(16.dp))
+        OutlinedButton(onClick = { vm.useLocalOnly() }, modifier = Modifier.fillMaxWidth()) { Text("Use without a server") }
+        Text("Plays the music stored on this phone. Fully offline. You can connect a server later.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
@@ -131,18 +153,30 @@ private enum class Tab(val label: String, val icon: ImageVector) {
 fun MainScreen(vm: MainViewModel, player: PlayerConnection, settings: ServerSettings) {
     var tab by rememberSaveable { mutableStateOf(Tab.Library) }
     var fullPlayer by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(settings.baseUrl) { vm.refreshAll() }
+    LaunchedEffect(settings) { vm.refreshAll() }
+    LaunchedEffect(Unit) { vm.downloads.prune() }
     LaunchedEffect(player.controller) { if (player.controller != null) vm.restoreQueue(player) }
     LaunchedEffect(player.isPlaying) { while (player.isPlaying) { player.refresh(); delay(500) } }
+    // Notice quickly when the server goes away or comes back (and refresh when returning to the app).
+    LaunchedEffect(settings) { while (true) { delay(15_000); vm.ping() } }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycle) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) vm.refreshAll() }
+        lifecycle.lifecycle.addObserver(obs)
+        onDispose { lifecycle.lifecycle.removeObserver(obs) }
+    }
+    var showDevices by remember { mutableStateOf(false) }
+    if (showDevices) DevicesDialog(vm, player) { showDevices = false }
+    val progress by vm.downloads.progress.collectAsState()
 
     if (fullPlayer) {
         BackHandler { fullPlayer = false }
-        PlayerScreen(player) { fullPlayer = false }
+        PlayerScreen(player, vm) { fullPlayer = false }
         return
     }
     Scaffold(bottomBar = {
         Column {
-            MiniPlayer(player) { fullPlayer = true }
+            MiniPlayer(vm, player, onOpen = { fullPlayer = true }, onDevices = { showDevices = true })
             NavigationBar {
                 Tab.entries.forEach { t ->
                     NavigationBarItem(selected = tab == t, onClick = { tab = t },
@@ -158,6 +192,24 @@ fun MainScreen(vm: MainViewModel, player: PlayerConnection, settings: ServerSett
                 Tab.Playlists -> PlaylistsTab(vm, player)
                 Tab.Queue -> QueueTab(player)
                 Tab.More -> MoreTab(vm, settings)
+            }
+            Column {
+                if (vm.serverOnline == false) Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
+                    Text("Server not reachable. Showing the library as last loaded; only downloaded songs (✓) can play.",
+                        Modifier.padding(horizontal = 12.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall)
+                }
+                progress?.let { p ->
+                    Surface(color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.fillMaxWidth()) {
+                        Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(if (p.done < p.total) "Downloading ${p.done + 1}/${p.total}: ${p.current ?: ""}"
+                                 else "Downloaded ${p.total - p.failed} songs" + if (p.failed > 0) " (${p.failed} failed)" else "",
+                                Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            TextButton(onClick = { if (p.done < p.total) vm.downloads.cancel() else vm.downloads.clearProgress() }) {
+                                Text(if (p.done < p.total) "Stop" else "OK")
+                            }
+                        }
+                    }
+                }
             }
             vm.error?.let { ErrorBanner(it) { vm.error = null } }
             player.error?.let { ErrorBanner(it) {} }
@@ -175,7 +227,7 @@ private fun ErrorBanner(msg: String, onDismiss: () -> Unit) {
 // ---------------------------------------------------------------- lists
 
 @Composable
-fun TrackRow(t: Track, playing: Boolean, onClick: () -> Unit) {
+fun TrackRow(t: Track, playing: Boolean, downloaded: Boolean = false, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
@@ -185,24 +237,41 @@ fun TrackRow(t: Track, playing: Boolean, onClick: () -> Unit) {
             Text(listOfNotNull(t.artist, t.album).joinToString(" — "), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        if (downloaded) Text("✓ ", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
         Text(fmtSec(t.duration), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 @Composable
 private fun TrackList(tracks: List<Track>, player: PlayerConnection, header: @Composable () -> Unit = {}, onPlay: (Int) -> Unit) {
+    val downloaded by (LocalContext.current.applicationContext as app.notracktunes.NttApp).downloads.ids.collectAsState()
     LazyColumn(Modifier.fillMaxSize()) {
         item { header() }
         if (tracks.isEmpty()) item { Text("Nothing here.", Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        itemsIndexed(tracks, key = { i, t -> "${t.id}-$i" }) { i, t -> TrackRow(t, t.id == player.currentId) { onPlay(i) } }
+        itemsIndexed(tracks, key = { i, t -> "${t.id}-$i" }) { i, t -> TrackRow(t, t.mediaId == player.currentId, t.id in downloaded) { onPlay(i) } }
     }
 }
 
 @Composable
-private fun PlayAllRow(onPlay: () -> Unit, onShuffle: () -> Unit) {
+private fun PlayAllRow(onPlay: () -> Unit, onShuffle: () -> Unit, onDownload: (() -> Unit)? = null) {
     Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(onClick = onPlay) { Icon(Icons.Filled.PlayArrow, null); Spacer(Modifier.width(4.dp)); Text("Play all") }
         OutlinedButton(onClick = onShuffle) { Icon(Icons.Filled.Shuffle, null); Spacer(Modifier.width(4.dp)); Text("Shuffle") }
+        if (onDownload != null) IconButton(onClick = onDownload) { Icon(Icons.Filled.Download, "Download to this phone") }
+    }
+}
+
+@Composable
+private fun MusicPermission(vm: MainViewModel) {
+    val context = LocalContext.current
+    val perm = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
+    var granted by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> granted = ok; if (ok) vm.refreshAll() }
+    LaunchedEffect(Unit) { if (!granted) launcher.launch(perm) }
+    if (!granted) Column(Modifier.padding(16.dp)) {
+        Text("To play the music on this phone, NoTrackTunes needs access to your audio files. They are only read, never uploaded.")
+        Spacer(Modifier.height(8.dp))
+        Button(onClick = { launcher.launch(perm) }) { Text("Allow access to music") }
     }
 }
 
@@ -210,6 +279,7 @@ private fun PlayAllRow(onPlay: () -> Unit, onShuffle: () -> Unit) {
 fun LibraryTab(vm: MainViewModel, player: PlayerConnection) {
     TrackList(vm.tracks, player, header = {
         Column {
+            if (vm.localOnly) MusicPermission(vm)
             OutlinedTextField(vm.query, { vm.search(it) }, leadingIcon = { Icon(Icons.Filled.Search, null) },
                 placeholder = { Text("Search title, artist, album…") }, singleLine = true,
                 modifier = Modifier.fillMaxWidth().padding(16.dp, 12.dp, 16.dp, 4.dp))
@@ -233,7 +303,8 @@ fun AlbumsTab(vm: MainViewModel, player: PlayerConnection) {
         TrackList(vm.albumTracks, player, header = {
             Column {
                 BackTitle(album) { open = null }
-                PlayAllRow({ vm.play(player, vm.albumTracks, 0) }, { vm.shuffle(player, vm.albumTracks) })
+                PlayAllRow({ vm.play(player, vm.albumTracks, 0) }, { vm.shuffle(player, vm.albumTracks) },
+                    if (vm.localOnly) null else ({ vm.download(vm.albumTracks) }))
             }
         }) { i -> vm.play(player, vm.albumTracks, i) }
         return
@@ -262,14 +333,16 @@ fun PlaylistsTab(vm: MainViewModel, player: PlayerConnection) {
         TrackList(tracks, player, header = {
             Column {
                 BackTitle(d?.name ?: "Playlist") { open = null }
-                if (tracks.isNotEmpty()) PlayAllRow({ vm.play(player, tracks, 0) }, { vm.shuffle(player, tracks) })
+                if (tracks.isNotEmpty()) PlayAllRow({ vm.play(player, tracks, 0) }, { vm.shuffle(player, tracks) },
+                    if (vm.localOnly) null else ({ vm.download(tracks) }))
             }
         }) { i -> vm.play(player, tracks, i) }
         return
     }
     LazyColumn(Modifier.fillMaxSize()) {
         if (vm.playlists.isEmpty()) item {
-            Text("No playlists yet. Create them in the More tab (web UI).", Modifier.padding(24.dp),
+            Text(if (vm.localOnly) "Playlists live on your NoTrackTunes server. Connect one in the More tab."
+                 else "No playlists yet. Create them in the More tab (web UI).", Modifier.padding(24.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         items(vm.playlists, key = { it.id }) { p ->
@@ -310,36 +383,73 @@ private fun BackTitle(title: String, onBack: () -> Unit) {
 
 // ---------------------------------------------------------------- player
 
+/** The device the phone is showing: an explicit choice, or (Spotify-style) whatever plays elsewhere while the phone is idle. */
 @Composable
-fun MiniPlayer(player: PlayerConnection, onOpen: () -> Unit) {
-    if (player.count == 0) return
+fun rememberRemote(vm: MainViewModel, player: PlayerConnection): LivePlayer? {
+    val players by vm.livePlayers.collectAsState()
+    val me by vm.liveMe.collectAsState()
+    val others = players.filter { it.id != me }
+    vm.target?.let { t -> others.firstOrNull { it.id == t }?.let { return it } }
+    if (player.isPlaying) return null
+    return others.firstOrNull { !it.state.paused && it.state.title != null }
+}
+
+@Composable
+fun MiniPlayer(vm: MainViewModel, player: PlayerConnection, onOpen: () -> Unit, onDevices: () -> Unit) {
+    val remote = rememberRemote(vm, player)
+    val output = rememberOutputName()
+    if (player.count == 0 && remote == null) return
+    // Remote position advances locally between the device's reports.
+    var now by remember { mutableStateOf(System.currentTimeMillis() / 1000.0) }
+    LaunchedEffect(remote?.id, remote?.state?.paused) { while (remote != null && !remote.state.paused) { now = System.currentTimeMillis() / 1000.0; delay(1000) } }
     Surface(tonalElevation = 3.dp) {
         Column {
-            if (player.duration > 0) LinearProgressIndicator(
-                progress = { (player.position.toFloat() / player.duration).coerceIn(0f, 1f) }, Modifier.fillMaxWidth().height(2.dp))
-            Row(Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(horizontal = 12.dp, vertical = 8.dp),
+            val frac = if (remote != null) {
+                val st = remote.state
+                val pos = st.position + if (!st.paused && st.updated > 0) (now - st.updated).coerceAtLeast(0.0) else 0.0
+                if (st.duration > 0) (pos / st.duration).toFloat() else 0f
+            } else if (player.duration > 0) player.position.toFloat() / player.duration else 0f
+            LinearProgressIndicator(progress = { frac.coerceIn(0f, 1f) }, Modifier.fillMaxWidth().height(2.dp))
+            Row(Modifier.fillMaxWidth().clickable(onClick = if (remote != null) onDevices else onOpen).padding(start = 12.dp, end = 12.dp, top = 8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(player.title ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
-                    Text(player.artist ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                    Text((if (remote != null) remote.state.title else player.title) ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                    Text((if (remote != null) remote.state.artist else player.artist) ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                 }
-                IconButton(onClick = { player.controller?.let { if (it.isPlaying) it.pause() else it.play() } }) {
-                    Icon(if (player.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, "Play/pause")
+                val playing = if (remote != null) !remote.state.paused else player.isPlaying
+                IconButton(onClick = {
+                    if (remote != null) vm.remote(remote.id, "toggle") else player.controller?.let { if (it.isPlaying) it.pause() else it.play() }
+                }) { Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, "Play/pause") }
+                IconButton(onClick = { if (remote != null) vm.remote(remote.id, "next") else player.controller?.seekToNextMediaItem() }) {
+                    Icon(Icons.Filled.SkipNext, "Next")
                 }
-                IconButton(onClick = { player.controller?.seekToNextMediaItem() }) { Icon(Icons.Filled.SkipNext, "Next") }
+            }
+            // Which device is playing (tap to switch), like Spotify's "Playing on …".
+            Row(Modifier.fillMaxWidth().clickable(onClick = onDevices).padding(start = 12.dp, end = 16.dp, bottom = 6.dp),
+                horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                Icon(if (remote != null) Icons.Filled.Devices else Icons.Filled.Headphones, null, Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(6.dp))
+                Text(if (remote != null) "Playing on ${remote.name}" else "This phone · $output",
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
 }
 
 @Composable
-fun PlayerScreen(player: PlayerConnection, onClose: () -> Unit) {
+fun PlayerScreen(player: PlayerConnection, vm: MainViewModel, onClose: () -> Unit) {
+    var showDevices by remember { mutableStateOf(false) }
+    if (showDevices) DevicesDialog(vm, player) { showDevices = false }
     var dragging by remember { mutableStateOf(false) }
     var dragValue by remember { mutableFloatStateOf(0f) }
     val c = player.controller
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(24.dp),
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).systemBarsPadding().padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(Modifier.fillMaxWidth()) { IconButton(onClick = onClose) { Icon(Icons.Filled.KeyboardArrowDown, "Close") } }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            IconButton(onClick = onClose) { Icon(Icons.Filled.KeyboardArrowDown, "Close") }
+            if (!vm.localOnly) TextButton(onClick = { showDevices = true }) { Icon(Icons.Filled.Devices, null); Spacer(Modifier.width(6.dp)); Text("Devices") }
+        }
         Spacer(Modifier.weight(1f))
         Box(Modifier.size(240.dp).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f), MaterialTheme.shapes.extraLarge),
             contentAlignment = Alignment.Center) { Icon(Icons.Filled.Album, null, Modifier.size(120.dp), tint = MaterialTheme.colorScheme.primary) }
@@ -368,6 +478,71 @@ fun PlayerScreen(player: PlayerConnection, onClose: () -> Unit) {
     }
 }
 
+// ---------------------------------------------------------------- devices (remote control / play elsewhere)
+
+@Composable
+fun DevicesDialog(vm: MainViewModel, player: PlayerConnection, onDismiss: () -> Unit) {
+    val players by vm.livePlayers.collectAsState()
+    val me by vm.liveMe.collectAsState()
+    val others = players.filter { it.id != me }
+    val devices = others.filter { !it.isSpeakers }
+    val speakers = others.filter { it.isSpeakers }
+    AlertDialog(onDismissRequest = onDismiss, confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+        title = { Text("Devices") },
+        text = {
+            LazyColumn {
+                item {
+                    val context = LocalContext.current
+                    Text("This phone", style = MaterialTheme.typography.titleSmall)
+                    Row(Modifier.fillMaxWidth().clickable { vm.target = null }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("📱 ${rememberOutputName()}", fontWeight = if (vm.target == null) FontWeight.SemiBold else FontWeight.Normal)
+                            Text(player.title?.let { (if (player.isPlaying) "Playing: " else "Paused: ") + it } ?: "Idle",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        }
+                        TextButton(onClick = { openOutputSwitcher(context) }) { Text("Bluetooth…") }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Text("Remote control & play elsewhere", style = MaterialTheme.typography.titleSmall)
+                    Text("Your other devices running NoTrackTunes (browsers, phones).", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (me == null) Text("Not connected to the server's live service.", Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.error)
+                    else if (devices.isEmpty()) Text("No other devices online. Open NoTrackTunes in a browser or on another phone.", Modifier.padding(top = 8.dp))
+                }
+                items(devices, key = { it.id }) { p -> DeviceRow(vm, player, p, me) }
+                if (speakers.isNotEmpty()) {
+                    item {
+                        Spacer(Modifier.height(16.dp))
+                        Text("Multi-room speakers (Snapcast)", style = MaterialTheme.typography.titleSmall)
+                        Text("Plays in sync on all your speakers.", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    items(speakers, key = { it.id }) { p -> DeviceRow(vm, player, p, me) }
+                }
+            }
+        })
+}
+
+@Composable
+private fun DeviceRow(vm: MainViewModel, player: PlayerConnection, p: LivePlayer, me: String?) {
+    val st = p.state
+    val shown = vm.target == p.id
+    Column(Modifier.fillMaxWidth().clickable { vm.target = if (shown) null else p.id }.padding(vertical = 8.dp)) {
+        Text((if (p.isSpeakers) "🏠 " else if (p.kind == "phone") "📱 " else "💻 ") + p.name + if (shown) "  (shown below)" else "",
+            fontWeight = FontWeight.SemiBold, color = if (shown) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+        Text(st.title?.let { (if (st.paused) "Paused: " else "Playing: ") + it } ?: "Idle",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { vm.remote(p.id, "prev") }) { Icon(Icons.Filled.SkipPrevious, "Previous") }
+            IconButton(onClick = { vm.remote(p.id, "toggle") }) { Icon(if (st.paused) Icons.Filled.PlayArrow else Icons.Filled.Pause, "Play/pause") }
+            IconButton(onClick = { vm.remote(p.id, "next") }) { Icon(Icons.Filled.SkipNext, "Next") }
+            Spacer(Modifier.weight(1f))
+            if (me != null && player.isPlaying) TextButton(onClick = { vm.transfer(me, p.id); vm.target = p.id }) { Text("Play there") }
+            else if (me != null && !st.paused && !p.isSpeakers) TextButton(onClick = { vm.transfer(p.id, me); vm.target = null }) { Text("Play here") }
+        }
+    }
+}
+
 // ---------------------------------------------------------------- more (web UI)
 
 /** Same derivation as the server's session cookie (HMAC-SHA256(token, "ntt-session-v1")),
@@ -382,15 +557,39 @@ private fun sessionValue(token: String): String {
 fun MoreTab(vm: MainViewModel, settings: ServerSettings) {
     val context = LocalContext.current
     var showWeb by rememberSaveable { mutableStateOf(false) }
+    if (!settings.hasServer) {
+        Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Offline mode", style = MaterialTheme.typography.titleMedium)
+            Text("Playing the music stored on this phone. Nothing is sent anywhere.")
+            vm.stats?.let { Text("${it.tracks} tracks found on this phone") }
+            OutlinedButton(onClick = { vm.refreshAll() }, Modifier.fillMaxWidth()) { Text("Rescan phone") }
+            Button(onClick = { vm.disconnect() }, Modifier.fillMaxWidth()) { Text("Connect to a NoTrackTunes server") }
+            Text("With a server you also get playlists, syncing, remote control between devices, tagging and downloads.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        return
+    }
     if (!showWeb) {
         Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Connected to", style = MaterialTheme.typography.labelMedium)
             Text(settings.baseUrl, style = MaterialTheme.typography.bodyLarge)
+            if (settings.baseUrl.startsWith("http://")) Text(
+                "⚠ Unencrypted http. That's fine over WireGuard, Tailscale or your own Wi-Fi, because the VPN or network protects it. " +
+                    "If you ever reach this server another way, switch to https.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
             vm.stats?.let { Text("${it.tracks} tracks in the library") }
             Button(onClick = { showWeb = true }, Modifier.fillMaxWidth()) { Text("Open full web interface") }
             Text("Tagging, downloads, duplicates, recommendations, sync status and ⚙ Settings live in the web interface.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             OutlinedButton(onClick = { vm.refreshAll() }, Modifier.fillMaxWidth()) { Text("Refresh library") }
+            val downloaded by vm.downloads.ids.collectAsState()
+            HorizontalDivider()
+            Text("Music on this phone", style = MaterialTheme.typography.titleSmall)
+            Text("${downloaded.size} songs downloaded. They play even when the server is off, and are saved in Music/NoTrackTunes " +
+                "so other apps can use them too. Download single albums or playlists with ⬇.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedButton(onClick = { vm.downloadAll() }, Modifier.fillMaxWidth()) { Text("Download whole library") }
+            if (downloaded.isNotEmpty()) TextButton(onClick = { vm.downloads.removeAll() }) { Text("Remove downloaded songs from this phone") }
             TextButton(onClick = { vm.disconnect() }) { Text("Disconnect from this server") }
         }
         return

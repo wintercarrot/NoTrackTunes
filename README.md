@@ -265,10 +265,17 @@ JAVA_HOME=/opt/homebrew/opt/openjdk@21 ./gradlew assembleDebug
 adb install app/build/outputs/apk/debug/app-debug.apk   # or copy the APK to the phone and open it
 ```
 
-**Connect the phone to your server.** The easiest safe way is [Tailscale](https://tailscale.com):
+**No server?** Tap "Use without a server" to play the music stored on the phone, fully offline. You can connect a server later from the More tab.
 
-1. Set an access token in `config.toml` (`api_token = "<16+ random characters>"`, e.g. `openssl rand -hex 24`).
-2. Run `tailscale serve --bg 8411` on the server machine. This gives you `https://<machine>.<tailnet>.ts.net` with a real certificate, and NoTrackTunes itself stays on 127.0.0.1.
-3. In the app, enter that address and the token.
+**Connect the phone to your server:**
 
-The app refuses plain `http://` to anything other than the phone itself. The token is encrypted with the Android Keystore and only ever sent to the server you entered. Play counts, scrobbles and the "resume where you left off" position are reported to the server, so handoff between laptop and phone works.
+1. On the computer running NoTrackTunes, open ⚙ Settings → "Access from other devices". Choose "This computer and other devices", click Generate for the access token, and save. This section can only be changed from a browser on that computer itself.
+2. In the app, enter the address and the token:
+   - **WireGuard / home Wi-Fi:** `http://<computer's IP>:8411`, e.g. `http://10.0.0.2:8411`. Plain http is accepted only for private/VPN IP addresses (10.x, 172.16–31.x, 192.168.x, 100.64–127.x, fc00::/7), where the VPN or your own network protects it.
+   - **Anything else:** https is required, e.g. `tailscale serve --bg 8411` gives you `https://<machine>.<tailnet>.ts.net`, or put any TLS reverse proxy in front.
+
+The token is encrypted with the Android Keystore and only ever sent to the server you entered.
+
+**Devices (in the full player):**
+- **Remote control & play elsewhere:** the phone shows up as a player on your other devices (browser 🔊 menu) and can control them. "Play there" / "Play here" moves playback at the same position. This always works and needs nothing extra.
+- **Multi-room speakers:** only if you enable the optional Snapcast feature; listed separately.

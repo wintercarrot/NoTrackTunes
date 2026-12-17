@@ -58,7 +58,7 @@ class Api(val base: HttpUrl, private val http: OkHttpClient) {
             } catch (e: IOException) {
                 val m = e.message ?: ""
                 throw ApiException(
-                    if ("CLEARTEXT" in m || "cleartext" in m) "Use https:// (plain http is only allowed to this phone itself)"
+                    if ("CLEARTEXT" in m || "cleartext" in m) "Use https:// for this address (plain http only works with IP addresses on your home network or VPN)"
                     else "Couldn't reach the server: ${e.message ?: e.javaClass.simpleName}"
                 )
             }
@@ -67,13 +67,23 @@ class Api(val base: HttpUrl, private val http: OkHttpClient) {
     suspend fun status(): Status = call("GET", "api/status")
     suspend fun stats(): Stats = call("GET", "api/library/stats")
     suspend fun features(): Map<String, Boolean> = call("GET", "api/features")
-    suspend fun tracks(q: String? = null, album: String? = null, artist: String? = null, limit: Int = 2000): List<Track> =
+    suspend fun tracks(q: String? = null, album: String? = null, artist: String? = null, limit: Int = 2000, offset: Int = 0): List<Track> =
         call("GET", "api/tracks", query = buildMap {
             if (!q.isNullOrBlank()) put("q", q)
             if (album != null) put("album", album)
             if (artist != null) put("artist", artist)
             put("limit", limit.toString())
+            if (offset > 0) put("offset", offset.toString())
         })
+    /** Every track, page by page (the server returns at most 5000 per request). */
+    suspend fun allTracks(): List<Track> {
+        val out = ArrayList<Track>()
+        while (true) {
+            val page = tracks(limit = 5000, offset = out.size)
+            out += page
+            if (page.size < 5000) return out
+        }
+    }
     suspend fun albums(): List<Album> = call("GET", "api/albums")
     suspend fun playlists(): List<Playlist> = call("GET", "api/playlists")
     suspend fun playlist(id: Int): PlaylistDetail = call("GET", "api/playlists/$id")

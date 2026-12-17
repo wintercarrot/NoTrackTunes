@@ -13,6 +13,7 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import app.notracktunes.data.Track
+import app.notracktunes.data.mediaId
 import app.notracktunes.playback.PlaybackService
 import com.google.common.util.concurrent.MoreExecutors
 
@@ -24,7 +25,7 @@ class PlayerConnection(context: Context) {
     var artist by mutableStateOf<String?>(null); private set
     var album by mutableStateOf<String?>(null); private set
     var isPlaying by mutableStateOf(false); private set
-    var currentId by mutableStateOf<Int?>(null); private set
+    var currentId by mutableStateOf<String?>(null); private set  // mediaId
     var index by mutableIntStateOf(0); private set
     var count by mutableIntStateOf(0); private set
     var position by mutableLongStateOf(0L); private set
@@ -52,7 +53,7 @@ class PlayerConnection(context: Context) {
         val md = p.mediaMetadata
         title = md.title?.toString(); artist = md.artist?.toString(); album = md.albumTitle?.toString()
         isPlaying = p.isPlaying
-        currentId = p.currentMediaItem?.mediaId?.toIntOrNull()
+        currentId = p.currentMediaItem?.mediaId
         index = p.currentMediaItemIndex; count = p.mediaItemCount
         position = p.currentPosition.coerceAtLeast(0)
         duration = p.duration.takeIf { it > 0 } ?: 0
@@ -70,7 +71,7 @@ class PlayerConnection(context: Context) {
 }
 
 fun Track.toMediaItem(): MediaItem = MediaItem.Builder()
-    .setMediaId(id.toString())
+    .setMediaId(mediaId)
     .setMediaMetadata(
         MediaMetadata.Builder()
             .setTitle(title)

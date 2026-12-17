@@ -7,12 +7,17 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import app.notracktunes.data.LiveCommand
+import app.notracktunes.data.LocalLibrary
+import android.os.Build
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import app.notracktunes.MainActivity
+import app.notracktunes.ui.toMediaItem
 import app.notracktunes.NttApp
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -45,7 +50,8 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        val dataSource = OkHttpDataSource.Factory(app.http)
+        // content:// for music on the phone, http(s) via the authenticated client for the server.
+        val dataSource = DefaultDataSource.Factory(this, OkHttpDataSource.Factory(app.http))
         val player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(dataSource))
             .setAudioAttributes(
@@ -66,6 +72,62 @@ class PlaybackService : MediaSessionService() {
             .build()
 
         scope.launch { scrobbling = runCatching { app.api()?.features()?.get("scrobbling") == true }.getOrDefault(false) }
+
+        // Remote control: show up as a player on the server so other devices can control this phone.
+        app.live.onCommand = { cmd -> session?.player?.let { handleCommand(it, cmd) } }
+        scope.launch {
+            app.settings.collect { s ->
+                val base = s?.takeIf { it.hasServer }?.let { app.api()?.base }
+                if (base == null) app.live.stop() else app.live.start(base, deviceName())
+            }
+        }
+    }
+
+    private fun deviceName(): String =
+        (android.provider.Settings.Global.getString(contentResolver, "device_name") ?: Build.MODEL ?: "Android phone")
+
+    private fun handleCommand(p: Player, c: LiveCommand) {
+        when (c.action) {
+            "play" -> p.play()
+            "pause" -> p.pause()
+            "toggle" -> if (p.isPlaying) p.pause() else p.play()
+            "next" -> p.seekToNextMediaItem()
+            "prev" -> p.seekToPrevious()
+            "seek" -> p.seekTo(((c.position ?: 0.0) * 1000).toLong())
+            "volume" -> p.volume = (c.volume ?: 1.0).toFloat()
+            "load" -> scope.launch {
+                // "Continue here": load the shared server queue at the given track and position.
+                val api = app.api() ?: return@launch
+                val q = runCatching { api.queue() }.getOrNull() ?: return@launch
+                val idx = c.queueIndex?.takeIf { it in q.tracks.indices } ?: return@launch
+                p.setMediaItems(q.tracks.map { t -> resolve(t.toMediaItem()) }, idx, ((c.position ?: 0.0) * 1000).toLong())
+                p.prepare()
+                if (c.autoplay) p.play()
+            }
+        }
+        reportLive(p, force = true)
+    }
+
+    private var lastLive = 0L
+    private fun reportLive(p: Player, force: Boolean) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastLive < 2000) return
+        lastLive = now
+        val md = p.mediaMetadata
+        app.live.reportState(
+            currentTrackId(p), md.title?.toString(), md.artist?.toString(), md.albumTitle?.toString(),
+            p.currentPosition.coerceAtLeast(0) / 1000.0, p.duration.takeIf { it > 0 }?.div(1000.0) ?: 0.0,
+            !p.isPlaying, p.volume.toDouble(), p.currentMediaItemIndex,
+        )
+    }
+
+    /** Give an item its playable URI: a phone file (local:<id>) or the server stream. */
+    private fun resolve(item: MediaItem): MediaItem {
+        val id = item.mediaId
+        // Prefer a downloaded copy on the phone (works without the server), then the server stream.
+        val uri = if (id.startsWith("local:")) id.removePrefix("local:").toLongOrNull()?.let { LocalLibrary.uriFor(it) }
+                  else id.toIntOrNull()?.let { n -> app.downloads.uriFor(n) ?: app.api()?.let { Uri.parse(it.streamUrl(n)) } }
+        return if (uri == null) item else item.buildUpon().setUri(uri).build()
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
@@ -77,6 +139,8 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         session?.player?.let { savePosition(it, force = true) }
+        app.live.onCommand = null
+        app.live.stop()
         scope.cancel()
         session?.run { player.release(); release() }
         session = null
@@ -97,11 +161,7 @@ class PlaybackService : MediaSessionService() {
         override fun onAddMediaItems(
             mediaSession: MediaSession, controller: MediaSession.ControllerInfo, mediaItems: MutableList<MediaItem>,
         ): ListenableFuture<MutableList<MediaItem>> {
-            val api = app.api() ?: return Futures.immediateFuture(mutableListOf())
-            val resolved = mediaItems.mapNotNull { item ->
-                val id = item.mediaId.toIntOrNull() ?: return@mapNotNull null
-                item.buildUpon().setUri(Uri.parse(api.streamUrl(id))).build()
-            }.toMutableList()
+            val resolved = mediaItems.map { resolve(it) }.filter { it.localConfiguration != null }.toMutableList()
             return Futures.immediateFuture(resolved)
         }
     }
@@ -109,6 +169,11 @@ class PlaybackService : MediaSessionService() {
     private val listener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             playedMs = 0; reported = false; startedAt = System.currentTimeMillis() / 1000.0
+        }
+
+        override fun onEvents(player: Player, events: Player.Events) {
+            if (events.containsAny(Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION,
+                    Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_VOLUME_CHANGED)) reportLive(player, force = true)
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -128,6 +193,7 @@ class PlaybackService : MediaSessionService() {
                 last = now
                 maybeReport(p)
                 savePosition(p, force = false)
+                reportLive(p, force = false)
             }
         }
     }
