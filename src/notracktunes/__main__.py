@@ -65,10 +65,10 @@ def _serve(config_path: Path, open_browser: bool) -> int:
         tls = {"ssl_certfile": str(cfg.tls_cert), "ssl_keyfile": str(cfg.tls_key)} if cfg.tls_cert else {}
         main_tls = tls if cfg.https_port is None else {}
         servers = [uvicorn.Server(uvicorn.Config(app, host=cfg.host, port=cfg.port, log_level="info",
-                                                 server_header=False, proxy_headers=False, **main_tls))]
+                                                 server_header=False, proxy_headers=False, timeout_graceful_shutdown=2, **main_tls))]
         if cfg.https_port is not None:
             servers.append(uvicorn.Server(uvicorn.Config(app, host=cfg.https_host, port=cfg.https_port,
-                                                         log_level="info", server_header=False, proxy_headers=False,
+                                                         log_level="info", server_header=False, proxy_headers=False, timeout_graceful_shutdown=2,
                                                          lifespan="off", **tls)))
         holder["servers"] = servers
         _running["servers"] = servers

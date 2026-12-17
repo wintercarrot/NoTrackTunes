@@ -29,7 +29,7 @@ final class Engine {
 
     func isRunning() async -> Bool {
         var req = URLRequest(url: baseURL.appendingPathComponent("api/status"))
-        req.timeoutInterval = 1.5
+        req.timeoutInterval = 0.5
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
               (resp as? HTTPURLResponse)?.statusCode == 200,
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
@@ -60,10 +60,10 @@ final class Engine {
         p.standardError = log
         try p.run()
         process = p
-        for _ in 0..<60 {  // up to ~15 s (first start may migrate the database)
+        for _ in 0..<300 {  // up to ~30 s (first start may migrate the database)
             if await isRunning() { return }
             if !p.isRunning { break }
-            try? await Task.sleep(nanoseconds: 250_000_000)
+            try? await Task.sleep(nanoseconds: 100_000_000)
         }
         let out = String(data: log.fileHandleForReading.availableData, encoding: .utf8) ?? ""
         stop()
@@ -72,10 +72,13 @@ final class Engine {
 
     func stop() {
         guard let p = process else { return }
-        if p.isRunning { p.interrupt() }  // SIGINT: clean uvicorn shutdown
-        let deadline = Date().addingTimeInterval(5)
-        while p.isRunning && Date() < deadline { usleep(100_000) }
+        if p.isRunning { p.interrupt() }  // SIGINT: clean shutdown (the engine waits at most 2 s for open connections)
+        var deadline = Date().addingTimeInterval(2.5)
+        while p.isRunning && Date() < deadline { usleep(50_000) }
         if p.isRunning { p.terminate() }
+        deadline = Date().addingTimeInterval(1)
+        while p.isRunning && Date() < deadline { usleep(50_000) }
+        if p.isRunning { kill(p.processIdentifier, SIGKILL) }
         process = nil
     }
 }

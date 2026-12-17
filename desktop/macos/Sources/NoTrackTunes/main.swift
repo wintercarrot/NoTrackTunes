@@ -39,7 +39,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     }
     // Closing the window keeps the music playing (like other music apps); Quit stops everything.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
-    func applicationWillTerminate(_ note: Notification) { engine.stop() }
+    // Quit quickly: close the page (drops its connections), then stop the engine in the background
+    // without freezing the app; the engine gets 2 s, then it's stopped hard.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard engine.startedByApp else { return .terminateNow }
+        nowPlayingTimer?.invalidate()
+        window.orderOut(nil)
+        web.stopLoading()
+        web.loadHTMLString("", baseURL: nil)
+        DispatchQueue.global().async {
+            self.engine.stop()
+            DispatchQueue.main.async { sender.reply(toApplicationShouldTerminate: true) }
+        }
+        return .terminateLater
+    }
 
     // MARK: window
     func buildWindow() {
@@ -159,7 +172,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             if let d = r["d"] as? Double, d > 0 { info[MPMediaItemPropertyPlaybackDuration] = d }
             MPNowPlayingInfoCenter.default().nowPlayingInfo = info
             MPNowPlayingInfoCenter.default().playbackState = paused ? .paused : .playing
-            self.status.button?.title = paused ? "♪" : "♪ " + String(title.prefix(24))
         }
     }
 
