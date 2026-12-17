@@ -34,6 +34,7 @@ class MainActivity : ComponentActivity() {
             registerForActivityResult(ActivityResultContracts.RequestPermission()) {}.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         val conn = PlayerConnection(this).also { player = it }
+        if (app.notracktunes.playback.ReachableService.enabled(this)) app.notracktunes.playback.ReachableService.start(this)
         val app = application as NttApp
         setContent {
             NttTheme {

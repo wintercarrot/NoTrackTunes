@@ -293,6 +293,8 @@ fun MiniPlayer(vm: MainViewModel, player: PlayerConnection, onOpen: () -> Unit, 
 fun PlayerScreen(player: PlayerConnection, vm: MainViewModel, onClose: () -> Unit) {
     var showDevices by remember { mutableStateOf(false) }
     if (showDevices) DevicesDialog(vm, player) { showDevices = false }
+    val remote = rememberRemote(vm, player)
+    if (remote != null) { RemotePlayerScreen(vm, remote, onClose) { showDevices = true }; return }
     var dragging by remember { mutableStateOf(false) }
     var dragValue by remember { mutableFloatStateOf(0f) }
     val c = player.controller
@@ -336,6 +338,61 @@ fun PlayerScreen(player: PlayerConnection, vm: MainViewModel, onClose: () -> Uni
     }
 }
 
+/** The big player while another device plays: its song, seek, controls, volume and the shared queue. */
+@Composable
+private fun RemotePlayerScreen(vm: MainViewModel, remote: LivePlayer, onClose: () -> Unit, onDevices: () -> Unit) {
+    val st = remote.state
+    var now by remember { mutableStateOf(System.currentTimeMillis() / 1000.0) }
+    LaunchedEffect(remote.id, st.paused) { while (!st.paused) { now = System.currentTimeMillis() / 1000.0; delay(500) } }
+    LaunchedEffect(remote.id, st.trackId) { vm.refreshQueue() }
+    val pos = (st.position + if (!st.paused && st.updated > 0) (now - st.updated).coerceAtLeast(0.0) else 0.0).coerceAtMost(st.duration.takeIf { it > 0 } ?: Double.MAX_VALUE)
+    var drag by remember { mutableStateOf<Float?>(null) }
+    val q = vm.serverQueue
+    LazyColumn(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).systemBarsPadding().padding(horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        item {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                IconButton(onClick = onClose) { Icon(Icons.Filled.KeyboardArrowDown, "Close") }
+                TextButton(onClick = onDevices) { Icon(Icons.Filled.Devices, null); Spacer(Modifier.width(6.dp)); Text(remote.name) }
+            }
+            Spacer(Modifier.height(16.dp))
+            Cover(vm.coverUrl(st.trackId), Modifier.size(260.dp))
+            Spacer(Modifier.height(24.dp))
+            Text(st.title ?: "Nothing playing", style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(st.artist ?: "", color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            Text("Playing on ${remote.name}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.height(16.dp))
+            val frac = if (st.duration > 0) (pos / st.duration).toFloat() else 0f
+            Slider(value = drag ?: frac.coerceIn(0f, 1f), onValueChange = { drag = it },
+                onValueChangeFinished = { drag?.let { vm.remoteSeek(remote.id, it * st.duration) }; drag = null })
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(fmtSec(drag?.let { it * st.duration } ?: pos).ifEmpty { "0:00" }, style = MaterialTheme.typography.bodySmall)
+                Text(fmtSec(st.duration), style = MaterialTheme.typography.bodySmall)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                IconButton(onClick = { vm.remote(remote.id, "prev") }) { Icon(Icons.Filled.SkipPrevious, "Previous", Modifier.size(36.dp)) }
+                FilledIconButton(onClick = { vm.remote(remote.id, "toggle") }, Modifier.size(72.dp)) {
+                    Icon(if (st.paused) Icons.Filled.PlayArrow else Icons.Filled.Pause, "Play/pause", Modifier.size(40.dp))
+                }
+                IconButton(onClick = { vm.remote(remote.id, "next") }) { Icon(Icons.Filled.SkipNext, "Next", Modifier.size(36.dp)) }
+            }
+            RemoteVolume(vm, remote)
+            if (q != null && q.tracks.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                Text("Queue", Modifier.fillMaxWidth(), style = MaterialTheme.typography.titleSmall)
+            }
+        }
+        if (q != null) itemsIndexed(q.tracks) { i, t ->
+            val current = t.id == st.trackId
+            Column(Modifier.fillMaxWidth().clickable { vm.remoteLoad(remote.id, i) }.padding(vertical = 8.dp)) {
+                Text(t.title ?: "?", color = if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(t.artist ?: "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------- devices (remote control / play elsewhere)
 
 @Composable
@@ -362,7 +419,7 @@ fun DevicesDialog(vm: MainViewModel, player: PlayerConnection, onDismiss: () -> 
                     }
                     Spacer(Modifier.height(12.dp))
                     Text("Remote control & play elsewhere", style = MaterialTheme.typography.titleSmall)
-                    Text("Your other devices running NoTrackTunes (browsers, phones).", style = MaterialTheme.typography.bodySmall,
+                    Text("Tap a device to control it. While one is selected, songs you tap play there.", style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (me == null) Text("Not connected to the server's live service.", Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.error)
                     else if (devices.isEmpty()) Text("No other devices online. Open NoTrackTunes in a browser or on another phone.", Modifier.padding(top = 8.dp))
@@ -386,7 +443,7 @@ private fun DeviceRow(vm: MainViewModel, player: PlayerConnection, p: LivePlayer
     val st = p.state
     val shown = vm.target == p.id
     Column(Modifier.fillMaxWidth().clickable { vm.target = if (shown) null else p.id }.padding(vertical = 8.dp)) {
-        Text((if (p.isSpeakers) "🏠 " else if (p.kind == "phone") "📱 " else "💻 ") + p.name + if (shown) "  (shown below)" else "",
+        Text((if (p.isSpeakers) "🏠 " else if (p.kind == "phone") "📱 " else "💻 ") + p.name + if (shown) "  ✓ selected" else "",
             fontWeight = FontWeight.SemiBold, color = if (shown) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
         Text(st.title?.let { (if (st.paused) "Paused: " else "Playing: ") + it } ?: "Idle",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -418,6 +475,23 @@ fun RemoteVolume(vm: MainViewModel, p: LivePlayer) {
             },
             onValueChangeFinished = { drag?.let { vm.remoteVolume(p.id, it) }; drag = null })
         Icon(Icons.AutoMirrored.Filled.VolumeUp, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun StayReachable() {
+    val context = LocalContext.current
+    var on by remember { mutableStateOf(app.notracktunes.playback.ReachableService.enabled(context)) }
+    HorizontalDivider()
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Stay reachable when the app is closed", style = MaterialTheme.typography.titleSmall)
+            Text("Your other devices can see this phone and start music on it. Shows a silent notification and uses a little battery.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        androidx.compose.material3.Switch(checked = on, onCheckedChange = {
+            on = it; app.notracktunes.playback.ReachableService.set(context, it)
+        })
     }
 }
 
@@ -478,6 +552,7 @@ fun MoreTab(vm: MainViewModel, settings: ServerSettings, player: PlayerConnectio
             Text("Tagging, downloads, duplicates, recommendations, sync status and ⚙ Settings live in the web interface.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             OutlinedButton(onClick = { vm.refreshAll() }, Modifier.fillMaxWidth()) { Text("Refresh library") }
+            StayReachable()
             VolumeLeveling()
             val downloaded by vm.downloads.ids.collectAsState()
             HorizontalDivider()

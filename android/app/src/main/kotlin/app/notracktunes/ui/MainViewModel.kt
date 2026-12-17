@@ -179,8 +179,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Play a list: update the shared server queue (so other devices see it) and play natively. */
+    /** Play a list: here, or on the device picked in Devices (Spotify-style "play on …"). */
     fun play(player: PlayerConnection, list: List<Track>, index: Int) {
         if (list.isEmpty()) return
+        val remote = target?.takeIf { t -> !localOnly && app.live.players.value.any { it.id == t } }
+        if (remote != null && list.all { it.localUri == null }) {
+            viewModelScope.launch {
+                try {
+                    serverQueue = api()?.setQueue(list.map { it.id }, index)
+                    app.live.command(remote, "load", position = 0.0, queueIndex = index)
+                    if (player.isPlaying) player.controller?.pause()  // one device at a time
+                } catch (e: ApiException) { error = e.message }
+            }
+            return
+        }
         player.play(list, index)
         target = null  // playing here now
         if (localOnly) return
@@ -239,6 +251,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val livePlayers get() = app.live.players
     val liveMe get() = app.live.me
     fun remote(target: String, action: String) = app.live.command(target, action)
+    fun remoteSeek(target: String, seconds: Double) = app.live.command(target, "seek", position = seconds)
+    fun remoteLoad(target: String, queueIndex: Int) = app.live.command(target, "load", position = 0.0, queueIndex = queueIndex)
+    fun refreshQueue() = viewModelScope.launch { try { serverQueue = api()?.queue() } catch (_: ApiException) {} }
     fun remoteVolume(target: String, volume: Float) = app.live.command(target, "volume", volume = volume.toDouble())
     fun transfer(source: String, target: String) = app.live.transfer(source, target)
 }

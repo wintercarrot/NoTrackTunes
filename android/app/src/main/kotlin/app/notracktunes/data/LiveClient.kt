@@ -129,9 +129,11 @@ class LiveClient(private val http: OkHttpClient) {
         ws?.send(st.toString())
     }
 
-    fun command(target: String, action: String, position: Double? = null, volume: Double? = null) {
+    fun command(target: String, action: String, position: Double? = null, volume: Double? = null,
+                queueIndex: Int? = null, autoplay: Boolean = true) {
         ws?.send(buildJsonObject {
             put("type", "command"); put("target", target); put("action", action)
+            queueIndex?.let { put("queue_index", it); put("autoplay", autoplay) }
             position?.let { put("position", it) }
             volume?.let { put("volume", it.coerceIn(0.0, 1.0)) }
         }.toString())
