@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import secrets
 import re
 import hmac
 import ipaddress
@@ -128,6 +129,12 @@ class TokenIn(BaseModel):
     token: str = Field(max_length=1024)
 
 
+class PairIn(BaseModel):
+    name: str = Field("Phone", min_length=1, max_length=60)
+    address: str | None = Field(None, max_length=255)
+    https_port: int = Field(8412, ge=1, le=65535)
+
+
 def create_app(config: Config, db: Database | None = None, providers: dict | None = None,
                mb_client=None, lb_client=None, syncthing=None,
                settings_path: Path | None = None, request_restart=None) -> FastAPI:
@@ -229,7 +236,7 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
     app.state.sync = sync
     app.state.hub = hub
 
-    if config.is_loopback:
+    if not config.exposed:
         app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]", "testserver"])
 
     @app.middleware("http")
@@ -271,12 +278,21 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
     def _session_ok(candidate: str | None) -> bool:
         return bool(candidate) and hmac.compare_digest(candidate.encode(), session_value.encode())
 
+    from .pairing import DeviceTokens
+    devices = DeviceTokens(db)
+
+    def _bearer(headers) -> str | None:
+        header = headers.get("authorization", "")
+        return header[7:] if header.lower().startswith("bearer ") else None
+
+    def _owner(request) -> bool:
+        """The main token / web session (not a paired device's own token)."""
+        return _token_ok(_bearer(request.headers)) or _session_ok(request.cookies.get(SESSION_COOKIE))
+
     def require_auth(request: Request) -> None:
         if not config.api_token:
             return
-        header = request.headers.get("authorization", "")
-        bearer = header[7:] if header.lower().startswith("bearer ") else None
-        if _token_ok(bearer) or _session_ok(request.cookies.get(SESSION_COOKIE)):
+        if _owner(request) or devices.verify(_bearer(request.headers)):
             return
         raise HTTPException(401, "Authentication required")
 
@@ -550,6 +566,72 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
             threading.Timer(0.5, request_restart).start()  # after this response is sent
             return {"saved": True, "restarting": True}
 
+    # ---- pairing: encrypted access + per-device tokens ----------------------
+    def _pairing_guard(request: Request) -> None:
+        # Creating access for new devices happens on the computer itself (you scan its screen),
+        # with the owner's login — a paired device can't mint more tokens.
+        if not _from_this_computer(request) or (config.api_token and not _owner(request)):
+            raise HTTPException(403, "Pair new devices from a browser on the computer NoTrackTunes runs on.")
+
+    def _https_url(addr: str) -> str:
+        host = f"[{addr}]" if ":" in addr else addr
+        return f"https://{host}:{config.https_port}"
+
+    @app.get("/api/pairing", dependencies=auth)
+    def pairing_status(request: Request):
+        from .pairing import local_addresses, spki_sha256
+        enabled = config.https_port is not None and config.tls_cert is not None
+        return {"enabled": enabled, "https_port": config.https_port,
+                "addresses": local_addresses() if enabled else [],
+                "fingerprint": spki_sha256(config.tls_cert) if enabled else None,
+                "can_pair": _from_this_computer(request) and (not config.api_token or _owner(request)),
+                "devices": devices.list()}
+
+    @app.post("/api/pairing/enable", dependencies=auth)
+    def pairing_enable(body: PairIn, request: Request):
+        _pairing_guard(request)
+        if settings_path is None:
+            raise HTTPException(409, "No config file to save to.")
+        if body.https_port == config.port:
+            raise HTTPException(422, "Pick a port different from the main one.")
+        from .pairing import generate_cert
+        from .settings import SettingsError, update_settings
+        cert, key = (config.tls_cert, config.tls_key) if config.tls_cert else generate_cert(config.data_dir / "tls")
+        values = {"tls_cert": str(cert), "tls_key": str(key), "https_port": body.https_port}
+        if not config.api_token:
+            values["api_token"] = secrets.token_urlsafe(24)
+        try:
+            update_settings(settings_path, values, None, allow_network=True)
+        except SettingsError as e:
+            raise HTTPException(422, str(e))
+        restarting = request_restart is not None
+        if restarting:
+            threading.Timer(0.5, request_restart).start()
+        return {"saved": True, "restarting": restarting}
+
+    @app.post("/api/pairing", dependencies=auth)
+    def pairing_create(body: PairIn, request: Request):
+        _pairing_guard(request)
+        from .pairing import local_addresses, pairing_link, qr_data_uri, spki_sha256
+        if config.https_port is None or config.tls_cert is None:
+            raise HTTPException(409, "Turn on encrypted access first.")
+        addrs = local_addresses()
+        addr = body.address if body.address in addrs else (addrs[0] if addrs else None)
+        if addr is None:
+            raise HTTPException(409, "This computer has no network address other devices could use.")
+        token = devices.create(body.name)
+        url = _https_url(addr)
+        link = pairing_link(url, token, spki_sha256(config.tls_cert))
+        return {"url": url, "link": link, "qr": qr_data_uri(link)}
+
+    @app.delete("/api/devices/{tid}", dependencies=auth)
+    def device_revoke(tid: int, request: Request):
+        if config.api_token and not _owner(request):
+            raise HTTPException(403, "Only the owner login can remove devices.")
+        if not devices.revoke(tid):
+            raise HTTPException(404, "Unknown device")
+        return {"ok": True}
+
     # ---- handoff position (resume on another browser / device) -------------
     @app.put("/api/queue/position", dependencies=auth)
     def set_position(body: PositionIn):
@@ -569,9 +651,7 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
         if origin is not None and origin.split("://", 1)[-1] != ws.headers.get("host", ""):
             return False  # cross-site WebSocket hijacking
         if config.api_token:
-            header = ws.headers.get("authorization", "")
-            bearer = header[7:] if header.lower().startswith("bearer ") else None
-            return _token_ok(bearer) or _session_ok(ws.cookies.get(SESSION_COOKIE))  # app: bearer; web: cookie
+            return _owner(ws) or devices.verify(_bearer(ws.headers))  # app: bearer; web: cookie
         return True
 
     @app.websocket("/api/live")

@@ -115,3 +115,6 @@ button.primary { background: var(--accent); color: #fff; }
 
 /* In the Android app the native player takes over. */
 body.embedded #player { display: none; }
+
+.settings img.qr{width:240px;height:240px;background:#fff;border-radius:8px;display:block;margin:12px 0}
+.settings .device-row{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--line, #333)}

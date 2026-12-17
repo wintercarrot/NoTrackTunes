@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import logging
 import sys
 import threading
@@ -16,6 +17,15 @@ import webbrowser
 from pathlib import Path
 
 from .config import ConfigError, default_config_path, load_config
+
+
+async def _run_all(servers) -> None:
+    """Run the listeners together; when one stops (Ctrl+C, restart), stop the others."""
+    tasks = [asyncio.create_task(s.serve()) for s in servers]
+    await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    for s in servers:
+        s.should_exit = True
+    await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def _serve(config_path: Path, open_browser: bool) -> int:
@@ -35,29 +45,39 @@ def _serve(config_path: Path, open_browser: bool) -> int:
 
         def request_restart():
             restart.set()
-            holder["server"].should_exit = True
+            for srv in holder["servers"]:
+                srv.should_exit = True
 
         app = create_app(cfg, settings_path=config_path, request_restart=request_restart)
+        # With https_port the main listener stays as configured and an extra HTTPS listener serves
+        # other devices; without it, tls_cert/tls_key turn the main listener itself into HTTPS.
         tls = {"ssl_certfile": str(cfg.tls_cert), "ssl_keyfile": str(cfg.tls_key)} if cfg.tls_cert else {}
-        server = uvicorn.Server(uvicorn.Config(app, host=cfg.host, port=cfg.port, log_level="info",
-                                               server_header=False, proxy_headers=False, **tls))
-        holder["server"] = server
+        main_tls = tls if cfg.https_port is None else {}
+        servers = [uvicorn.Server(uvicorn.Config(app, host=cfg.host, port=cfg.port, log_level="info",
+                                                 server_header=False, proxy_headers=False, **main_tls))]
+        if cfg.https_port is not None:
+            servers.append(uvicorn.Server(uvicorn.Config(app, host=cfg.https_host, port=cfg.https_port,
+                                                         log_level="info", server_header=False, proxy_headers=False,
+                                                         lifespan="off", **tls)))
+        holder["servers"] = servers
 
-        scheme = "https" if cfg.tls_cert else "http"
+        scheme = "https" if main_tls else "http"
         host = "127.0.0.1" if cfg.host in ("0.0.0.0", "::") else cfg.host
         url = f"{scheme}://{host}:{cfg.port}/"
         on = [k for k, v in vars(cfg.features).items() if v]
         print(f"NoTrackTunes running at {url}")
+        if cfg.https_port is not None:
+            print(f"Encrypted access for your other devices on port {cfg.https_port} (pair them in ⚙ Settings)")
         print(f"Optional features: {', '.join(on) if on else 'none (offline mode)'}  "
               "(change them in the app under ⚙ Settings)", flush=True)
-        if not cfg.is_loopback and not cfg.tls_cert:
-            print("WARNING: reachable from other devices without TLS. Set NTT_TLS_CERT/NTT_TLS_KEY "
-                  "or use a TLS reverse proxy (see README).", flush=True)
+        if not cfg.is_loopback and not main_tls:
+            print("WARNING: reachable from other devices without TLS. Fine inside a VPN/home network; "
+                  "otherwise turn on encrypted access in ⚙ Settings (see README).", flush=True)
         if first and open_browser:
             threading.Timer(1.0, webbrowser.open, args=(url,)).start()
         first = False
 
-        server.run()
+        asyncio.run(_run_all(servers))
         if not restart.is_set():
             return 0
         print("Restarting with new settings…", flush=True)

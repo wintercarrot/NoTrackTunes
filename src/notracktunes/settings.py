@@ -32,9 +32,12 @@ FIELDS: dict[str, tuple[str, str]] = {
     "host": ("str", f"{ENV_PREFIX}HOST"),
     "port": ("int", f"{ENV_PREFIX}PORT"),
     "api_token": ("secret", f"{ENV_PREFIX}API_TOKEN"),
+    "tls_cert": ("path", f"{ENV_PREFIX}TLS_CERT"),
+    "tls_key": ("path", f"{ENV_PREFIX}TLS_KEY"),
+    "https_port": ("int", f"{ENV_PREFIX}HTTPS_PORT"),
 }
 # Opening the server to other devices: only allowed from the computer it runs on.
-NETWORK_FIELDS = frozenset({"host", "port", "api_token"})
+NETWORK_FIELDS = frozenset({"host", "port", "api_token", "tls_cert", "tls_key", "https_port"})
 FEATURES = tuple(Features.__dataclass_fields__)
 
 
@@ -96,7 +99,7 @@ def _clean(name: str, kind: str, value):
     if kind == "int":
         try:
             n = int(value)
-            if name == "port" and not 1 <= n <= 65535:
+            if name in ("port", "https_port") and not 1 <= n <= 65535:
                 raise ValueError
             return n
         except (TypeError, ValueError):

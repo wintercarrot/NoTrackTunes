@@ -73,5 +73,6 @@ dependencies {
     implementation(libs.coroutines.android)
     implementation(libs.datastore)
     implementation(libs.work)
+    implementation(libs.zxing)  // QR pairing (Apache-2.0, no Google services)
     testImplementation(libs.junit)
 }

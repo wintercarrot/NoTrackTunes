@@ -1,5 +1,7 @@
 package app.notracktunes.ui
 
+import app.notracktunes.data.Pairing
+import app.notracktunes.data.Pinning
 import android.app.Application
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,6 +48,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var error by mutableStateOf<String?>(null)
     /** null = unknown yet. When false, the lists show the last loaded data plus downloaded tracks. */
     var serverOnline by mutableStateOf<Boolean?>(null); private set
+    /** The server answered but refused our token (device removed / token changed). */
+    var accessRevoked by mutableStateOf(false); private set
     /** Device whose playback the phone is showing/controlling (null = this phone). */
     var target by mutableStateOf<String?>(null)
 
@@ -76,8 +80,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         try {
             stats = a.stats()
         } catch (e: ApiException) {
-            // Server unreachable: fall back to what's downloaded on the phone.
+            // Server unreachable (or our access was removed): fall back to what's downloaded on the phone.
             serverOnline = false
+            accessRevoked = e.code == 401
             if (tracks.isEmpty()) {
                 tracks = app.downloads.tracks()
                 albums = LocalLibrary.albums(tracks)
@@ -85,6 +90,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return@launchSafe
         }
         serverOnline = true
+        accessRevoked = false
         tracks = a.tracks(query)
         albums = a.albums()
         playlists = a.playlists()
@@ -224,11 +230,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         player.play(q.tracks, idx.coerceIn(q.tracks.indices), ms, autoplay = false)
     }
 
-    suspend fun connect(url: String, token: String): String? {
+    suspend fun connect(url: String, token: String, pin: String? = null): String? {
+        Pairing.parse(url)?.let { return connect(it.url, it.token, it.pin) }
         val base = Api.parseBase(url) ?: return "That doesn't look like a server address"
         if (!NetPolicy.cleartextAllowed(base))
             return "Plain http:// only works with an IP address on your home network or VPN (like 192.168.x.x or 10.x.x.x). For other addresses use https://"
-        val probe = Api(base, okhttp3.OkHttpClient.Builder().followRedirects(false).addInterceptor { chain ->
+        val trust = Pinning.PinnedTrust { pin }
+        val probe = Api(base, okhttp3.OkHttpClient.Builder().followRedirects(false)
+            .sslSocketFactory(Pinning.socketFactory(trust), trust)
+            .hostnameVerifier(Pinning.hostnameVerifier(okhttp3.internal.tls.OkHostnameVerifier, { base.host }, { pin }))
+            .addInterceptor { chain ->
             val r = chain.request()
             chain.proceed(if (token.isNotBlank()) r.newBuilder().header("Authorization", "Bearer $token").build() else r)
         }.build())
@@ -236,12 +247,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val status = probe.status()
             if (status.authRequired && token.isBlank()) return "This server needs an access token"
             probe.stats() // checks the token
-            app.settingsRepo.save(base.toString(), token.ifBlank { null })
+            app.settingsRepo.save(base.toString(), token.ifBlank { null }, pin)
             null
         } catch (e: ApiException) {
             e.message
         }
     }
+
+    val pin: String? get() = app.settings.value?.pin
+
+    /** A notracktunes://pair link opened from the camera app or another app. */
+    var pendingPairing by mutableStateOf<Pairing?>(null)
 
     fun disconnect() = viewModelScope.launch { app.settingsRepo.clear() }
 

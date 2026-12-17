@@ -37,10 +37,10 @@ def test_invalid_change_not_saved(tmp_path):
 
 def test_network_settings_not_editable(tmp_path):
     cfg = tmp_path / "config.toml"
-    for key in ("tls_cert", "data_dir"):
+    for key in ("data_dir",):
         with pytest.raises(SettingsError, match="Not editable"):
             update_settings(cfg, {key: "x"}, env={})
-    for key in ("host", "api_token", "port"):  # only with allow_network (request from this computer)
+    for key in ("host", "api_token", "port", "tls_cert", "https_port"):  # only with allow_network (request from this computer)
         with pytest.raises(SettingsError, match="computer"):
             update_settings(cfg, {key: "x"}, env={})
 

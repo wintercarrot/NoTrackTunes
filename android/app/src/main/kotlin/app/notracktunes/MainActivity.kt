@@ -36,6 +36,7 @@ class MainActivity : ComponentActivity() {
         val conn = PlayerConnection(this).also { player = it }
         if (app.notracktunes.playback.ReachableService.enabled(this)) app.notracktunes.playback.ReachableService.start(this)
         val app = application as NttApp
+        handlePairLink(intent)
         setContent {
             NttTheme {
                 Surface(Modifier.fillMaxSize()) {
@@ -49,6 +50,20 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        handlePairLink(intent)
+    }
+
+    /** notracktunes://pair?… opened from the camera app: only used on the Connect screen. */
+    private fun handlePairLink(intent: android.content.Intent?) {
+        val p = intent?.dataString?.let { app.notracktunes.data.Pairing.parse(it) } ?: return
+        intent.data = null
+        val s = (application as NttApp).settings.value
+        if (s == null || !s.configured) vm.pendingPairing = p
+        else android.widget.Toast.makeText(this, "Disconnect first (More → Disconnect) to pair with a new server.", android.widget.Toast.LENGTH_LONG).show()
     }
 
     override fun onDestroy() {

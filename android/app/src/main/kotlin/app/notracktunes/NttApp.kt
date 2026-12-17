@@ -25,7 +25,12 @@ class NttApp : Application() {
 
     /** One HTTP client for API calls and audio streaming. Adds the token only for the configured server. */
     val http: OkHttpClient by lazy {
+        val pin = { settings.value?.pin }
+        val trust = app.notracktunes.data.Pinning.PinnedTrust(pin)
         OkHttpClient.Builder()
+            .sslSocketFactory(app.notracktunes.data.Pinning.socketFactory(trust), trust)
+            .hostnameVerifier(app.notracktunes.data.Pinning.hostnameVerifier(
+                okhttp3.internal.tls.OkHostnameVerifier, { settings.value?.let { Api.parseBase(it.baseUrl)?.host } }, pin))
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .followRedirects(false) // never forward credentials to another host

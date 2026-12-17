@@ -53,10 +53,11 @@ class Api(val base: HttpUrl, private val http: OkHttpClient) {
             } catch (e: ApiException) {
                 throw e
             } catch (e: SSLHandshakeException) {
-                throw ApiException("The server's certificate isn't trusted by this phone. Use a certificate from Tailscale/Let's Encrypt, or install your own CA in Android settings.")
+                throw ApiException("The server's certificate isn't trusted by this phone. Pair by QR code (⚙ Settings → Encrypted access on your computer), or use a certificate from Tailscale/Let's Encrypt.")
             } catch (e: SSLException) {
                 throw ApiException("Secure connection failed: ${e.message}")
             } catch (e: CertificateException) {
+                if ("paired" in (e.message ?: "")) throw ApiException("This isn't the server you paired with (its certificate changed). If you reset it, pair again.")
                 throw ApiException("Certificate problem: ${e.message}")
             } catch (e: IOException) {
                 val m = e.message ?: ""

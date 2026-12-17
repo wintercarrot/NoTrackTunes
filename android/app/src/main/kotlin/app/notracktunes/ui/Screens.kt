@@ -8,6 +8,8 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.Manifest
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.BackHandler
@@ -112,13 +114,32 @@ fun ConnectScreen(vm: MainViewModel) {
     var busy by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
+    fun pair(p: app.notracktunes.data.Pairing) {
+        busy = true; err = null
+        scope.launch { err = vm.connect(p.url, p.token, p.pin); busy = false }
+    }
+    val pending = vm.pendingPairing
+    LaunchedEffect(pending) { if (pending != null) { vm.pendingPairing = null; pair(pending) } }
+    val scan = rememberLauncherForActivityResult(com.journeyapps.barcodescanner.ScanContract()) { r ->
+        val p = r.contents?.let { app.notracktunes.data.Pairing.parse(it) }
+        if (p != null) pair(p) else if (r.contents != null) err = "That's not a NoTrackTunes pairing code"
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).systemBarsPadding().padding(24.dp), verticalArrangement = Arrangement.Center) {
         Text("NoTrackTunes", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.height(8.dp))
         Text("Connect to your NoTrackTunes server (laptop, NAS, or this phone).", style = MaterialTheme.typography.bodyMedium)
         Spacer(Modifier.height(20.dp))
+        Button(onClick = {
+            scan.launch(com.journeyapps.barcodescanner.ScanOptions()
+                .setDesiredBarcodeFormats(com.journeyapps.barcodescanner.ScanOptions.QR_CODE)
+                .setPrompt("Scan the code from ⚙ Settings → Encrypted access").setBeepEnabled(false).setOrientationLocked(false))
+        }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Scan pairing QR code") }
+        Text("Encrypted and set up in one step. Show the code on your computer: ⚙ Settings → Encrypted access & paired devices.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(16.dp))
+        Text("Or enter it by hand", style = MaterialTheme.typography.titleSmall)
         OutlinedTextField(url, { url = it }, label = { Text("Server address") },
-            placeholder = { Text("laptop.your-tailnet.ts.net:8411") }, singleLine = true,
+            placeholder = { Text("http://10.0.0.2:8411") }, singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(token, { token = it }, label = { Text("Access token (if the server has one)") }, singleLine = true,
@@ -199,7 +220,8 @@ fun MainScreen(vm: MainViewModel, player: PlayerConnection, settings: ServerSett
             }
             Column {
                 if (vm.serverOnline == false) Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
-                    Text("Server not reachable. Showing the library as last loaded; only downloaded songs (✓) can play.",
+                    Text(if (vm.accessRevoked) "This phone's access was removed on the server. Downloaded songs (✓) still play; to reconnect: More → Disconnect, then pair again."
+                         else "Server not reachable. Showing the library as last loaded; only downloaded songs (✓) can play.",
                         Modifier.padding(horizontal = 12.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall)
                 }
                 progress?.let { p ->
@@ -582,6 +604,14 @@ fun MoreTab(vm: MainViewModel, settings: ServerSettings, player: PlayerConnectio
             // Lets the page know it's inside the app: it hides its own player and hands playback to us.
             this.settings.userAgentString = this.settings.userAgentString + " NoTrackTunesApp"
             webViewClient = object : WebViewClient() {
+                // The paired server's own certificate: allowed only if its key matches the pin.
+                override fun onReceivedSslError(view: WebView, handler: android.webkit.SslErrorHandler, error: android.net.http.SslError) {
+                    val pin = vm.pin
+                    val cert = if (Build.VERSION.SDK_INT >= 29) error.certificate.x509Certificate else null
+                    val host = runCatching { android.net.Uri.parse(error.url).host }.getOrNull()
+                    if (pin != null && cert != null && host == base.host && app.notracktunes.data.Pinning.spki(cert) == pin) handler.proceed()
+                    else handler.cancel()
+                }
                 // Stay on the NoTrackTunes server; anything else opens in the normal browser.
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     val u = request.url

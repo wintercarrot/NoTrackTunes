@@ -57,6 +57,11 @@ class Config:
     # Optional TLS (e.g. a cert from Tailscale/mkcert/Let's Encrypt) for access from other devices.
     tls_cert: Path | None = None
     tls_key: Path | None = None
+    # Built-in HTTPS for other devices (⚙ Settings → "Encrypted access"): an extra HTTPS listener on
+    # https_host:https_port with tls_cert/tls_key, while the main listener (host:port) stays as configured.
+    # Without https_port, tls_cert/tls_key make the main listener itself HTTPS (reverse-proxy style setups).
+    https_port: int | None = None
+    https_host: str = "0.0.0.0"
     snapcast_host: str = "127.0.0.1"
     snapcast_port: int = 4953
 
@@ -85,7 +90,19 @@ class Config:
         except ValueError:
             return False
 
+    @property
+    def exposed(self) -> bool:
+        """Reachable from other devices (by plain http or by the built-in HTTPS listener)."""
+        return not self.is_loopback or self.https_port is not None
+
     def validate(self) -> None:
+        if self.https_port is not None:
+            if not self.tls_cert:
+                raise ConfigError("https_port needs tls_cert and tls_key.")
+            if not self.api_token:
+                raise ConfigError("Encrypted access for other devices needs an api_token.")
+            if not 1 <= self.https_port <= 65535 or self.https_port == self.port:
+                raise ConfigError("https_port must be a free port different from port.")
         if not self.is_loopback and not self.api_token:
             raise ConfigError(
                 f"Refusing to listen on non-loopback address {self.host!r} without an API token. "
@@ -185,6 +202,10 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None) -> 
     for key in ("tls_cert", "tls_key"):
         if val := env.get(f"{ENV_PREFIX}{key.upper()}", data.get(key)):
             kwargs[key] = Path(val).expanduser().resolve()
+    if hp := env.get(f"{ENV_PREFIX}HTTPS_PORT", data.get("https_port")):
+        kwargs["https_port"] = int(hp)
+    if hh := env.get(f"{ENV_PREFIX}HTTPS_HOST", data.get("https_host")):
+        kwargs["https_host"] = str(hh)
     if sh := env.get(f"{ENV_PREFIX}SNAPCAST_HOST", data.get("snapcast_host")):
         kwargs["snapcast_host"] = str(sh)
     if sp := env.get(f"{ENV_PREFIX}SNAPCAST_PORT", data.get("snapcast_port")):

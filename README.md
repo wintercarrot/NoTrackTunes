@@ -297,3 +297,15 @@ The token is encrypted with the Android Keystore and only ever sent to the serve
 - **Volume leveling (ReplayGain):** off, per song or per album (More tab; in the web UI under ⚙ Settings → Playback). Uses the ReplayGain tags in your files, never amplifies, never clips. Playback is gapless where the files carry encoder delay info (MP3 LAME/AAC/FLAC/Opus).
 - The web interface in the **More** tab hides its own player and hands playback to the app.
 
+### Encrypted access & pairing (QR code)
+
+In ⚙ **Settings → Encrypted access & paired devices** (on the computer itself) click **Turn on encrypted access**.
+NoTrackTunes creates its own certificate on your computer and opens an extra HTTPS port (8412) next to the normal one.
+Then **Show pairing QR code** and scan it in the app (**Connect → Scan pairing QR code**, or with the phone's camera app).
+
+- The QR code holds the address, a **new token just for that device** and the certificate's fingerprint. The app trusts
+  exactly that certificate (pinning), so no certificate authority or domain is needed — and nobody can impersonate your server.
+- Every paired device is listed with when it was last used. **Remove** locks that one device out; the others keep working.
+- A paired device can use the library but can't pair or remove other devices. Pairing is only possible from the computer.
+- The main token (Settings → Access from other devices) still works, e.g. for the web interface on other computers.
+

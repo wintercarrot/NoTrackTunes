@@ -11,7 +11,7 @@ import kotlinx.coroutines.flow.map
 private val Context.dataStore by preferencesDataStore(name = "settings")
 
 /** Either connected to a server (baseUrl set) or offline mode with the phone's own music (localOnly). */
-data class ServerSettings(val baseUrl: String, val token: String?, val localOnly: Boolean = false) {
+data class ServerSettings(val baseUrl: String, val token: String?, val localOnly: Boolean = false, val pin: String? = null) {
     val hasServer get() = baseUrl.isNotBlank()
     val configured get() = hasServer || localOnly
 }
@@ -20,14 +20,16 @@ class SettingsRepo(private val context: Context) {
     private val urlKey = stringPreferencesKey("base_url")
     private val tokenKey = stringPreferencesKey("token_enc")
     private val localKey = booleanPreferencesKey("local_only")
+    private val pinKey = stringPreferencesKey("cert_pin")
 
     val settings: Flow<ServerSettings> = context.dataStore.data.map { p ->
-        ServerSettings(p[urlKey] ?: "", p[tokenKey]?.let { SecureStore.decrypt(it) }, p[localKey] ?: false)
+        ServerSettings(p[urlKey] ?: "", p[tokenKey]?.let { SecureStore.decrypt(it) }, p[localKey] ?: false, p[pinKey])
     }
 
-    suspend fun save(baseUrl: String, token: String?) {
+    suspend fun save(baseUrl: String, token: String?, pin: String? = null) {
         context.dataStore.edit { p ->
             p[urlKey] = baseUrl
+            if (pin == null) p.remove(pinKey) else p[pinKey] = pin
             p.remove(localKey)
             if (token.isNullOrBlank()) p.remove(tokenKey) else p[tokenKey] = SecureStore.encrypt(token)
         }

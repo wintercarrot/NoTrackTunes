@@ -767,6 +767,7 @@ async function showSettings(banner) {
       el("div", { class: "hint" }, "Everything is off by default. With all of these off, NoTrackTunes makes no internet connections at all."),
       ...toggles),
     network,
+    devicesSection(),
     playbackSection(),
     el("div", { class: "savebar" }, save, msg),
     el("p", { class: "hint" }, "Settings file: ", el("code", {}, st.config_path), " ",
@@ -818,6 +819,70 @@ function networkSection(st, v, locked, inputs, secretInputs, lockNote) {
   secretInputs.api_token = token;
   sec.append(el("label", {}, "Who can connect", lockNote("host")), mode,
     el("label", {}, "Port", lockNote("port")), port, extra);
+  return sec;
+}
+
+// Encrypted access (built-in HTTPS) + pairing phones by QR code + per-device access.
+function devicesSection() {
+  const sec = el("section", {}, el("h4", {}, "Encrypted access & paired devices"));
+  const body = el("div", {}, el("div", { class: "hint" }, "Loading…"));
+  sec.append(body);
+  const fmtDate = (t) => t ? new Date(t * 1000).toLocaleDateString() : "never";
+  async function render() {
+    let st;
+    try { st = await api("/pairing"); } catch (err) { body.replaceChildren(el("div", { class: "error" }, err.message)); return; }
+    const parts = [];
+    if (!st.enabled) {
+      parts.push(el("div", { class: "hint" },
+        "Lets your phone connect encrypted from anywhere your computer is reachable (home Wi-Fi, VPN), set up by scanning a QR code. " +
+        "NoTrackTunes creates its own certificate on this computer; the app trusts exactly that certificate."));
+      if (st.can_pair) {
+        const msg = el("div", { class: "hint" });
+        parts.push(el("button", { onclick: async (e) => {
+          e.target.disabled = true; msg.textContent = "Setting up…";
+          try {
+            const r = await api("/pairing/enable", { method: "POST", body: { name: "setup" } });
+            if (r.restarting) { msg.textContent = "Restarting…"; await waitForRestart(); render(); }
+            else msg.textContent = "Saved. Restart NoTrackTunes to turn it on.";
+          } catch (err) { msg.className = "error"; msg.textContent = err.message; e.target.disabled = false; }
+        } }, "Turn on encrypted access"), msg);
+      } else parts.push(el("div", { class: "hint" }, "Set this up in a browser on the computer NoTrackTunes runs on."));
+    } else {
+      parts.push(el("div", { class: "hint" }, `On: port ${st.https_port}, reachable at ${st.addresses.join(", ") || "(no network address found)"}. ` +
+        `Certificate fingerprint: ${st.fingerprint}`));
+      if (st.can_pair) {
+        const name = el("input", { type: "text", placeholder: "Device name, e.g. My phone", maxlength: "60" });
+        const addr = el("select", {}, ...st.addresses.map((a) => el("option", { value: a }, a)));
+        const out = el("div", { class: "pair-out" });
+        parts.push(el("label", {}, "Pair a new device"), name,
+          el("label", {}, "Address the device should use (pick your VPN address for use away from home)"), addr,
+          el("button", { onclick: async (e) => {
+            e.preventDefault();
+            try {
+              const r = await api("/pairing", { method: "POST", body: { name: name.value.trim() || "Phone", address: addr.value || null } });
+              const img = el("img", { class: "qr", alt: "Pairing QR code" }); img.src = r.qr;
+              out.replaceChildren(img,
+                el("div", { class: "hint" }, "In the NoTrackTunes app: Connect → Scan QR code. The code contains a new access token for this device only — don't share it. " +
+                  "Close this when you're done."),
+                el("button", { class: "small", onclick: () => { out.replaceChildren(); render(); } }, "Done"));
+            } catch (err) { out.replaceChildren(el("div", { class: "error" }, err.message)); }
+          } }, "Show pairing QR code"), out);
+      }
+    }
+    if (st.devices.length) {
+      parts.push(el("label", {}, "Paired devices (each has its own access; remove one to lock it out)"));
+      for (const d of st.devices) {
+        parts.push(el("div", { class: "device-row" },
+          el("span", {}, `${d.name} — paired ${fmtDate(d.created)}, last used ${fmtDate(d.last_used)}`),
+          el("button", { class: "small", onclick: async () => {
+            if (!confirm(`Remove ${d.name}? It will need to be paired again.`)) return;
+            try { await api(`/devices/${d.id}`, { method: "DELETE" }); render(); } catch (err) { alert(err.message); }
+          } }, "Remove")));
+      }
+    }
+    body.replaceChildren(...parts);
+  }
+  render();
   return sec;
 }
 
