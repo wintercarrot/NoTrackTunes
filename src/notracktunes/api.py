@@ -108,6 +108,8 @@ class NowPlayingIn(BaseModel):
 
 class PlayIn(BaseModel):
     track_id: int
+    # When it was played (unix time). Set by the phone for plays made offline and sent later.
+    at: float | None = None
 
 
 class IdsIn(BaseModel):
@@ -127,6 +129,34 @@ class SettingsIn(BaseModel):
 
 class TokenIn(BaseModel):
     token: str = Field(max_length=1024)
+
+
+class MergeIn(BaseModel):
+    base: list[int] = Field(max_length=20000)  # the playlist as the phone last saw it
+    new: list[int] = Field(max_length=20000)   # the phone's edited version
+
+
+def merge_lists(base: list[int], new: list[int], current: list[int]) -> list[int]:
+    """Three-way merge of an offline edit: keep the server's changes, apply the phone's.
+    Removed-by-phone songs go, added-by-phone songs are inserted after their predecessor in `new`;
+    if the phone only reordered (same songs), its order wins."""
+    removed = [t for t in base if t not in new]
+    added = [t for t in new if t not in base]
+    out = list(current)
+    for t in removed:
+        if t in out:
+            out.remove(t)
+    if not added and not removed and sorted(base) == sorted(new) and sorted(out) == sorted(new):
+        return list(new)
+    front = 0
+    for t in added:
+        i = new.index(t)
+        prev = next((new[j] for j in range(i - 1, -1, -1) if new[j] in out), None)
+        if prev is None:
+            out.insert(front, t); front += 1
+        else:
+            out.insert(out.index(prev) + 1, t)
+    return out
 
 
 class BackupIn(BaseModel):
@@ -340,10 +370,15 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
     @app.post("/api/plays", dependencies=auth)
     def record_play(body: PlayIn):
         """Local play count (stays on this device unless sync is on)."""
+        now = time.time()
+        at = now if body.at is None or body.at < 946684800 else min(body.at, now)  # no future / pre-2000 times
         with state_guard():
+            if body.at is not None and db.execute(
+                    "SELECT 1 FROM play_history WHERE track_id = ? AND ABS(at - ?) < 0.001", (body.track_id, at)):
+                return {"ok": True, "duplicate": True}  # the phone re-sent a play we already have
             db.execute("UPDATE tracks SET plays = plays + 1 WHERE id = ?", (body.track_id,))
             db.execute("INSERT INTO play_history (track_id, at) SELECT id, ? FROM tracks WHERE id = ?",
-                       (time.time(), body.track_id))
+                       (at, body.track_id))
             if sync:
                 sync.record_play(body.track_id)
                 sync.local_changed()
@@ -499,6 +534,13 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
             after_change("playlist", pid)
         return get_playlist(pid)
 
+    @app.post("/api/playlists/{pid}/merge", dependencies=auth)
+    def merge_playlist(pid: int, body: MergeIn):
+        current = [t["id"] for t in get_playlist(pid)["tracks"]]
+        known = {r["id"] for r in db.execute("SELECT id FROM tracks")}
+        merged = [t for t in merge_lists(body.base, body.new, current) if t in known]
+        return set_playlist_tracks(pid, TrackIds(track_ids=merged))
+
     @app.post("/api/playlists/{pid}/tracks", dependencies=auth)
     def append_playlist_tracks(pid: int, body: TrackIds):
         current = [t["id"] for t in get_playlist(pid)["tracks"]]
@@ -637,6 +679,39 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
         if not devices.revoke(tid):
             raise HTTPException(404, "Unknown device")
         return {"ok": True}
+
+    # ---- uploads from the phone (feature "uploads") -------------------------
+    @app.post("/api/library/upload", dependencies=auth, status_code=201)
+    async def upload(request: Request, filename: str):
+        if not config.features.uploads:
+            raise HTTPException(404, "Uploads are turned off (⚙ Settings → Features)")
+        dest_root = config.effective_download_path
+        if dest_root is None:
+            raise HTTPException(409, "No music folder configured")
+        from starlette.concurrency import run_in_threadpool
+        from .uploads import UploadError, accept_upload, stage_name
+        staging = config.data_dir / "staging" / "uploads"
+        staging.mkdir(parents=True, exist_ok=True)
+        try:
+            tmp = staging / stage_name(filename)
+        except UploadError as e:
+            raise HTTPException(422, str(e))
+        from .downloads import MAX_FILE_BYTES
+        size = 0
+        try:
+            with open(tmp, "xb") as f:
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > MAX_FILE_BYTES:
+                        raise HTTPException(413, "File too large")
+                    f.write(chunk)
+            with state_guard():
+                result = await run_in_threadpool(accept_upload, db, tmp, staging, dest_root / "Uploads")
+        except UploadError as e:
+            raise HTTPException(e.status, str(e))
+        finally:
+            tmp.unlink(missing_ok=True)
+        return result
 
     # ---- encrypted backup of playlists, play counts, history, queue ---------
     @app.post("/api/backup", dependencies=auth)

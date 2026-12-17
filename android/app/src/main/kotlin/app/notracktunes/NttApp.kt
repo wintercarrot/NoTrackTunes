@@ -53,6 +53,8 @@ class NttApp : Application() {
 
     val live: LiveClient by lazy { LiveClient(http.newBuilder().readTimeout(0, TimeUnit.SECONDS).pingInterval(30, TimeUnit.SECONDS).build()) }
 
+    val outbox: app.notracktunes.data.Outbox by lazy { app.notracktunes.data.Outbox(this) }
+
     val downloads: app.notracktunes.data.Downloads by lazy { app.notracktunes.data.Downloads(this, http) }
 
     /** For background workers: wait until the saved settings are loaded. */

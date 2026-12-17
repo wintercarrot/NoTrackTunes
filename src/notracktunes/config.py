@@ -32,6 +32,7 @@ class Features:
     recommendations: bool = False  # fetching recs from ListenBrainz (separate from scrobbling)
     sync: bool = False
     multiroom: bool = False  # server-side player streaming to a local Snapcast server
+    uploads: bool = False  # phones may add their own songs to the library (no internet involved)
 
 
 @dataclass(frozen=True)

@@ -91,6 +91,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         serverOnline = true
         accessRevoked = false
+        if (app.outbox.pending > 0) app.outbox.schedule()
         tracks = a.tracks(query)
         albums = a.albums()
         playlists = a.playlists()
@@ -144,11 +145,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun renamePlaylist(id: Int, name: String) = edit { a -> detail = a.renamePlaylist(id, name) }
     fun deletePlaylist(id: Int) = edit("Playlist deleted") { a -> a.deletePlaylist(id); if (detail?.id == id) detail = null }
-    fun addToPlaylist(id: Int, add: List<Track>) = edit("Added to “${playlists.firstOrNull { it.id == id }?.name ?: "playlist"}”") { a ->
-        val d = a.addToPlaylist(id, add.map { it.id })
-        if (detail?.id == id) detail = d
+    fun addToPlaylist(id: Int, add: List<Track>) = launchSafe {
+        val name = playlists.firstOrNull { it.id == id }?.name ?: "playlist"
+        val a = api() ?: return@launchSafe
+        val ids = add.filter { it.localUri == null }.map { it.id }
+        try {
+            val d = a.addToPlaylist(id, ids)
+            if (detail?.id == id) detail = d
+            playlists = a.playlists()
+            message = "Added to “$name”"
+        } catch (e: ApiException) {
+            if (e.code != 0) throw e
+            app.outbox.addAppend(id, ids)
+            detail?.takeIf { it.id == id }?.let { d -> detail = d.copy(tracks = d.tracks + add.filter { it.localUri == null }) }
+            message = "Added on this phone; syncs when the server is back"
+        }
     }
-    fun savePlaylist(id: Int, tracks: List<Track>) = edit { a -> detail = a.setPlaylistTracks(id, tracks.map { it.id }) }
+    fun savePlaylist(id: Int, tracks: List<Track>) = launchSafe {
+        val a = api() ?: return@launchSafe
+        val base = detail?.takeIf { it.id == id }?.tracks?.map { it.id }
+        try {
+            detail = a.setPlaylistTracks(id, tracks.map { it.id })
+            playlists = a.playlists()
+        } catch (e: ApiException) {
+            if (e.code != 0 || base == null) throw e
+            app.outbox.addEdit(id, base, tracks.map { it.id })   // merged on the server later
+            detail = detail?.copy(tracks = tracks)
+            message = "Saved on this phone; syncs when the server is back"
+        }
+    }
+
+    // ---- two-way sync: uploads of songs that only exist on the phone ----
+    val outbox get() = app.outbox.state
+    fun uploadPhoneMusic() = launchSafe {
+        val phone = LocalLibrary.load(app)
+        if (phone.isEmpty()) { message = "No music found on this phone"; return@launchSafe }
+        app.outbox.upload(phone.mapNotNull { it.localUri?.let { u -> android.net.Uri.parse(u).lastPathSegment?.toLongOrNull() } })
+        message = "Uploading ${phone.size} songs (songs already on the server are skipped)"
+    }
+    fun cancelUploads() = app.outbox.cancelUploads()
 
     // ---- queue editing (kept in sync with the server so other devices and "transfer" agree) ----
     fun playNext(player: PlayerConnection, t: Track) {

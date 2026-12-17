@@ -685,6 +685,7 @@ const FEATURE_INFO = {
   recommendations: ["Recommendations", "Your ListenBrainz “Created for you” playlists.", "Sends only your public ListenBrainz username."],
   scrobbling: ["Scrobbling", "Send what you listen to to your ListenBrainz profile.", "Sends the tracks you play to listenbrainz.org."],
   sync: ["Sync between devices", "Sync playlists, queue, play counts and playback position via Syncthing.", "Stays between your own devices (Syncthing's encrypted connections). No server or account."],
+  uploads: ["Uploads from your phone", "Lets the phone app copy songs that are only on the phone into your library (into “Uploads” in your download folder). Duplicates are skipped.", "Stays between your devices; nothing goes to the internet."],
   multiroom: ["Multi-room speakers (Snapcast)", "Play perfectly in sync on several speakers at once. Needs a Snapcast server. Not needed for remote control or moving playback between your devices, which always work.", "Streams audio to your local Snapcast server only."],
 };
 

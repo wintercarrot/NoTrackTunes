@@ -316,3 +316,12 @@ Then **Show pairing QR code** and scan it in the app (**Connect → Scan pairing
 `.nttbackup` file (AES-256-GCM, key derived from your passphrase with scrypt). Music files aren't included.
 Restoring shows what it will do first, merges instead of overwriting, and also works on another computer:
 songs are matched by path inside the music folder, MusicBrainz id, or artist + title.
+
+### Phone ↔ server sync
+
+- Plays and playlist edits made on the phone while the server is unreachable are kept and sent later.
+  Playlist edits are **merged** (your additions/removals are applied to the server's current list), so changes made
+  elsewhere in the meantime aren't lost.
+- **More → Upload this phone's music to the server** copies songs that only exist on the phone into your library
+  (`Uploads/Artist/Album` in the download folder). Songs the server already has are skipped. Needs
+  **Uploads from your phone** turned on in ⚙ Settings (off by default).

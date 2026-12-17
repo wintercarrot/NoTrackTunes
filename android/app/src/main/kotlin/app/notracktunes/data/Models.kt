@@ -67,7 +67,13 @@ internal data class PositionIn(
 )
 
 @Serializable
-internal data class PlayIn(@SerialName("track_id") val trackId: Int)
+internal data class PlayIn(@SerialName("track_id") val trackId: Int, val at: Double? = null)
+
+@Serializable
+internal data class MergeIn(val base: List<Int>, val new: List<Int>)
+
+@Serializable
+data class UploadResult(@SerialName("track_id") val trackId: Int, val duplicate: Boolean = false)
 
 @Serializable
 internal data class ListenIn(

@@ -294,8 +294,10 @@ class PlaybackService : MediaLibraryService() {
         val played = playedMs / 1000.0
         val started = startedAt
         val api = app.api() ?: return
+        val at = System.currentTimeMillis() / 1000.0
         scope.launch(Dispatchers.IO) {
-            runCatching { api.recordPlay(id) }
+            // Offline (e.g. a downloaded song away from home): keep the play and send it later.
+            try { api.recordPlay(id, at) } catch (e: app.notracktunes.data.ApiException) { if (e.code == 0) app.outbox.addPlay(id, at) }
             if (scrobbling) runCatching { api.listen(id, played, started) }
         }
     }

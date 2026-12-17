@@ -30,10 +30,11 @@ class Api(val base: HttpUrl, private val http: OkHttpClient) {
     fun albumCoverUrl(album: String, artist: String?): String = url("api/albums/cover").newBuilder()
         .addQueryParameter("album", album).apply { if (artist != null) addQueryParameter("artist", artist) }.build().toString()
 
-    private suspend inline fun <reified T> call(method: String, path: String, body: String? = null, query: Map<String, String> = emptyMap()): T =
+    private suspend inline fun <reified T> call(method: String, path: String, body: String? = null, query: Map<String, String> = emptyMap(),
+                                                raw: okhttp3.RequestBody? = null): T =
         withContext(Dispatchers.IO) {
             val u = url(path).newBuilder().apply { query.forEach { (k, v) -> addQueryParameter(k, v) } }.build()
-            val reqBody = body?.toRequestBody("application/json".toMediaType())
+            val reqBody = raw ?: body?.toRequestBody("application/json".toMediaType())
             val req = Request.Builder().url(u).method(method, reqBody ?: if (method == "GET") null else "".toRequestBody()).build()
             try {
                 http.newCall(req).execute().use { resp ->
@@ -109,8 +110,12 @@ class Api(val base: HttpUrl, private val http: OkHttpClient) {
         call("PUT", "api/queue", json.encodeToString(QueueIn.serializer(), QueueIn(ids, current)))
     suspend fun setPosition(index: Int, seconds: Double, trackId: Int): Unit =
         call("PUT", "api/queue/position", json.encodeToString(PositionIn.serializer(), PositionIn(index, seconds, trackId)))
-    suspend fun recordPlay(trackId: Int): Unit =
-        call("POST", "api/plays", json.encodeToString(PlayIn.serializer(), PlayIn(trackId)))
+    suspend fun recordPlay(trackId: Int, at: Double? = null): Unit =
+        call("POST", "api/plays", json.encodeToString(PlayIn.serializer(), PlayIn(trackId, at)))
+    suspend fun upload(filename: String, body: okhttp3.RequestBody): UploadResult =
+        call("POST", "api/library/upload", query = mapOf("filename" to filename), raw = body)
+    suspend fun mergePlaylist(id: Int, base: List<Int>, new: List<Int>): PlaylistDetail =
+        call("POST", "api/playlists/$id/merge", json.encodeToString(MergeIn.serializer(), MergeIn(base, new)))
     suspend fun listen(trackId: Int, played: Double, startedAt: Double): Unit =
         call("POST", "api/listens", json.encodeToString(ListenIn.serializer(), ListenIn(trackId, played, startedAt)))
 

@@ -500,6 +500,32 @@ fun RemoteVolume(vm: MainViewModel, p: LivePlayer) {
     }
 }
 
+/** Two-way sync: pending offline changes + uploading songs that are only on the phone. */
+@Composable
+private fun PhoneSync(vm: MainViewModel) {
+    val context = LocalContext.current
+    val ob by vm.outbox.collectAsState()
+    val pending = ob.plays.size + ob.edits.size + ob.appends.size
+    val perm = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) vm.uploadPhoneMusic() }
+    HorizontalDivider()
+    Text("Phone → server", style = MaterialTheme.typography.titleSmall)
+    Text(if (pending > 0) "$pending changes made while the server was away (plays, playlist edits) will be sent when it's back."
+         else "Plays and playlist edits made while the server is away are sent later and merged automatically.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (ob.uploads.isNotEmpty()) {
+        Text("Uploading: ${ob.uploaded + ob.skipped} of ${ob.uploadTotal} (${ob.skipped} already there)", style = MaterialTheme.typography.bodySmall)
+        TextButton(onClick = { vm.cancelUploads() }) { Text("Stop uploading") }
+    } else {
+        OutlinedButton(onClick = {
+            if (ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED) vm.uploadPhoneMusic() else ask.launch(perm)
+        }, Modifier.fillMaxWidth()) { Text("Upload this phone's music to the server") }
+        Text((if (ob.uploadTotal > 0) "Last upload: ${ob.uploaded} added, ${ob.skipped} already there. " else "") +
+            "Copies songs that are only on this phone into your library. Needs “Uploads from your phone” turned on in ⚙ Settings on the server.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
 @Composable
 private fun StayReachable() {
     val context = LocalContext.current
@@ -549,7 +575,7 @@ fun MoreTab(vm: MainViewModel, settings: ServerSettings, player: PlayerConnectio
     val context = LocalContext.current
     var showWeb by rememberSaveable { mutableStateOf(false) }
     if (!settings.hasServer) {
-        Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Offline mode", style = MaterialTheme.typography.titleMedium)
             Text("Playing the music stored on this phone. Nothing is sent anywhere.")
             vm.stats?.let { Text("${it.tracks} tracks found on this phone") }
@@ -562,7 +588,7 @@ fun MoreTab(vm: MainViewModel, settings: ServerSettings, player: PlayerConnectio
         return
     }
     if (!showWeb) {
-        Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Connected to", style = MaterialTheme.typography.labelMedium)
             Text(settings.baseUrl, style = MaterialTheme.typography.bodyLarge)
             if (settings.baseUrl.startsWith("http://")) Text(
@@ -584,6 +610,7 @@ fun MoreTab(vm: MainViewModel, settings: ServerSettings, player: PlayerConnectio
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             OutlinedButton(onClick = { vm.downloadAll() }, Modifier.fillMaxWidth()) { Text("Download whole library") }
             if (downloaded.isNotEmpty()) TextButton(onClick = { vm.removeDownloads() }) { Text("Remove downloaded songs from this phone") }
+            PhoneSync(vm)
             TextButton(onClick = { vm.disconnect() }) { Text("Disconnect from this server") }
         }
         return

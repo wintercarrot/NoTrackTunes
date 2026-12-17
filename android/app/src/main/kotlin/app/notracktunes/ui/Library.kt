@@ -155,7 +155,7 @@ private fun MusicPermission(vm: MainViewModel) {
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> granted = ok; if (ok) vm.refreshAll() }
     LaunchedEffect(Unit) { if (!granted) launcher.launch(perm) }
     if (!granted) Column(Modifier.padding(16.dp)) {
-        Text("To play the music on this phone, NoTrackTunes needs access to your audio files. They are only read, never uploaded.")
+        Text("To play the music on this phone, NoTrackTunes needs access to your audio files. They are only read, and only uploaded to your server if you choose to.")
         Spacer(Modifier.height(8.dp))
         Button(onClick = { launcher.launch(perm) }) { Text("Allow access to music") }
     }
