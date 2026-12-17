@@ -28,6 +28,17 @@ async def _run_all(servers) -> None:
     await asyncio.gather(*tasks, return_exceptions=True)
 
 
+# Set by the desktop app to stop an engine running in a background thread.
+_stop = threading.Event()
+_running: dict = {}
+
+
+def stop_engine() -> None:
+    _stop.set()
+    for srv in _running.get("servers", []):
+        srv.should_exit = True
+
+
 def _serve(config_path: Path, open_browser: bool) -> int:
     import uvicorn
 
@@ -60,6 +71,8 @@ def _serve(config_path: Path, open_browser: bool) -> int:
                                                          log_level="info", server_header=False, proxy_headers=False,
                                                          lifespan="off", **tls)))
         holder["servers"] = servers
+        _running["servers"] = servers
+        _running["port"] = cfg.port
 
         scheme = "https" if main_tls else "http"
         host = "127.0.0.1" if cfg.host in ("0.0.0.0", "::") else cfg.host
@@ -78,7 +91,7 @@ def _serve(config_path: Path, open_browser: bool) -> int:
         first = False
 
         asyncio.run(_run_all(servers))
-        if not restart.is_set():
+        if not restart.is_set() or _stop.is_set():
             return 0
         print("Restarting with new settings…", flush=True)
 
@@ -88,6 +101,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", help="Path to config.toml (default: %(default)s)", default=None)
     sub = parser.add_subparsers(dest="cmd")
     sub.add_parser("serve", help="Run without opening a browser")
+    sub.add_parser("desktop", help="Open NoTrackTunes in its own window (needs the 'desktop' extra)")
     sub.add_parser("scan", help="Scan library folders and update the index")
     sub.add_parser("config", help="Print the effective configuration")
     args = parser.parse_args(argv)
@@ -96,6 +110,9 @@ def main(argv: list[str] | None = None) -> int:
     import os
     config_path = Path(os.environ.get("NTT_CONFIG") or args.config or default_config_path()).expanduser()
 
+    if args.cmd == "desktop":
+        from .desktop import run_desktop
+        return run_desktop(config_path)
     if args.cmd in (None, "serve"):
         return _serve(config_path, open_browser=args.cmd is None)
 

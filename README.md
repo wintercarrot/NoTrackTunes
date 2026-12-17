@@ -349,3 +349,14 @@ slskd saves finished downloads to). "Soulseek" then appears next to yt-dlp in Do
 slot and lossless files; finished files are checked like every other download before entering your library.
 **Privacy:** Soulseek is peer-to-peer — other users can see your Soulseek name, your IP address (unless slskd runs behind
 a VPN), and what you search for and download. NoTrackTunes itself only talks to your slskd.
+
+## Desktop apps
+
+- **macOS:** a native app (Swift): its own window, a ♪ menu in the menu bar, media keys and Now Playing in Control Center.
+  It starts the engine if it isn't running and stops it when you quit; closing the window keeps the music playing.
+  Build: `desktop/macos/build.sh` (uses an installed `notracktunes`) or `desktop/macos/build.sh --with-engine`
+  (self-contained, ~50 MB). Needs only the Xcode Command Line Tools. The app is ad-hoc signed, not notarized: the first
+  time, right-click → Open.
+- **Windows / Linux:** `notracktunes desktop` opens NoTrackTunes in its own window (install with
+  `uv tool install 'notracktunes[desktop]'`). Windows uses the built-in WebView2, Linux uses Qt WebEngine from pip.
+  Ready-made downloads for all three systems are built by `.github/workflows/desktop-release.yml` when you push a version tag.

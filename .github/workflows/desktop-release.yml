@@ -1,0 +1,55 @@
+# Desktop apps, built when you push a version tag (v1.2.3). Each runner builds for its own OS.
+#   macOS:   NoTrackTunes.app (Swift) with the engine bundled  -> NoTrackTunes-macOS.zip
+#   Windows: NoTrackTunes.exe folder (pywebview + WebView2)    -> NoTrackTunes-Windows.zip
+#   Linux:   notracktunes-desktop folder (pywebview + Qt)      -> NoTrackTunes-Linux.tar.gz
+name: desktop-release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Linux libraries for Qt WebEngine
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libxkbcommon-x11-0 libxcb-cursor0 libnss3 libxcomposite1 libxdamage1 libxrandr2 libxtst6
+      - name: macOS app
+        if: runner.os == 'macOS'
+        run: |
+          desktop/macos/build.sh --with-engine
+          cd desktop/macos/build && ditto -c -k --keepParent NoTrackTunes.app ../../../NoTrackTunes-macOS.zip
+      - name: Windows / Linux app
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          uv run --extra desktop --with pyinstaller pyinstaller --noconfirm --clean --onedir --windowed \
+            --name notracktunes-desktop --collect-data notracktunes --collect-submodules notracktunes \
+            --collect-submodules uvicorn --collect-submodules mutagen --collect-all pycrdt \
+            --collect-submodules websockets --collect-submodules webview packaging/desktop_entry.py
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            7z a NoTrackTunes-Windows.zip ./dist/notracktunes-desktop
+          else
+            cp packaging/notracktunes.desktop dist/notracktunes-desktop/
+            tar -czf NoTrackTunes-Linux.tar.gz -C dist notracktunes-desktop
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ runner.os }}
+          path: NoTrackTunes-*
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release upload "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --clobber || gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME"

@@ -23,6 +23,11 @@ notracktunes = "notracktunes.__main__:main"
 downloads = [
     "yt-dlp>=2026.12.12",
 ]
+# Own window on Windows/Linux (`notracktunes desktop`). Linux also needs WebKitGTK or Qt, see README.
+desktop = [
+    "pywebview>=5; sys_platform != 'linux'",
+    "pywebview[qt]>=5; sys_platform == 'linux'",   # Qt WebEngine from pip: works on any distro
+]
 
 [dependency-groups]
 dev = ["pytest>=8", "httpx>=0.27"]
