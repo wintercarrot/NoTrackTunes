@@ -160,6 +160,15 @@ def merge_lists(base: list[int], new: list[int], current: list[int]) -> list[int
     return out
 
 
+class LinkIn(BaseModel):
+    name: str = Field("My other computer", min_length=1, max_length=60)
+    link: str = Field(min_length=10, max_length=2000)
+
+
+class CopyIn(BaseModel):
+    track_ids: list[int] | None = Field(None, max_length=100000)  # None = everything I don't have
+
+
 class BackupIn(BaseModel):
     passphrase: str = Field(min_length=8, max_length=1024)
 
@@ -770,6 +779,81 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
     def smart_delete(sid: int):
         _smart(sid)
         db.execute("DELETE FROM smart_playlists WHERE id = ?", (sid,))
+
+    # ---- linked devices: browse, stream and copy from your other NoTrackTunes ----
+    from .links import LinkError, Links
+    from .scanner import index_file as _index_file
+    links = Links(db, config.effective_download_path, config.data_dir / "staging" / "links", _index_file)
+
+    def _link_call(fn, *a):
+        try:
+            return fn(*a)
+        except LinkError as e:
+            raise HTTPException(e.status, str(e))
+
+    def _owner_only(request: Request):
+        if config.api_token and not _owner(request):
+            raise HTTPException(403, "Only the owner login can change linked devices.")
+
+    @app.get("/api/links", dependencies=auth)
+    def links_list():
+        return {"devices": links.list(), "jobs": list(links.jobs.values())}
+
+    @app.post("/api/links", dependencies=auth, status_code=201)
+    def links_add(body: LinkIn, request: Request):
+        _owner_only(request)
+        return _link_call(links.add, body.name, body.link)
+
+    @app.delete("/api/links/{lid}", dependencies=auth, status_code=204)
+    def links_remove(lid: int, request: Request):
+        _owner_only(request)
+        if not links.remove(lid):
+            raise HTTPException(404, "No such linked device")
+
+    @app.get("/api/links/{lid}/tracks", dependencies=auth)
+    def links_tracks(lid: int, q: str | None = None):
+        return _link_call(links.tracks, lid, q)
+
+    @app.post("/api/links/{lid}/copy", dependencies=auth)
+    def links_copy(lid: int, body: CopyIn, request: Request):
+        _owner_only(request)
+        return {"job": _link_call(links.copy, lid, body.track_ids)}
+
+    @app.post("/api/links/jobs/{job_id}/cancel", dependencies=auth)
+    def links_cancel(job_id: int):
+        links.cancel(job_id)
+        return {"ok": True}
+
+    def _relay(lid: int, path: str, request: Request, kind: str):
+        from fastapi.responses import StreamingResponse
+        _, peer = _link_call(links.peer, lid)
+        fwd = {"Range": request.headers["range"]} if "range" in request.headers else {}
+        c, resp = _link_call(peer.request, path, fwd)
+        if resp.status not in (200, 206):
+            c.close()
+            raise HTTPException(404 if resp.status == 404 else 502, f"No {kind} on the linked device")
+        ctype = resp.getheader("Content-Type", "application/octet-stream")
+        if kind == "cover" and not ctype.startswith("image/"):
+            c.close(); raise HTTPException(502, "Unexpected response")
+        headers = {k: v for k in ("Content-Length", "Content-Range", "Accept-Ranges")
+                   if (v := resp.getheader(k)) is not None}
+        headers["Cache-Control"] = "private, max-age=3600"
+
+        def body():
+            try:
+                while chunk := resp.read(64 * 1024):
+                    yield chunk
+            finally:
+                c.close()
+        return StreamingResponse(body(), status_code=resp.status, media_type=ctype, headers=headers)
+
+    @app.get("/api/links/{lid}/tracks/{tid}/stream", dependencies=auth)
+    def links_stream(lid: int, tid: int, request: Request):
+        return _relay(lid, f"/api/tracks/{tid}/stream", request, "song")
+
+    @app.get("/api/links/{lid}/tracks/{tid}/cover", dependencies=auth)
+    def links_cover(lid: int, tid: int, request: Request):
+        return _relay(lid, f"/api/tracks/{tid}/cover", request, "cover")
 
     # ---- encrypted backup of playlists, play counts, history, queue ---------
     @app.post("/api/backup", dependencies=auth)

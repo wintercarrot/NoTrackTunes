@@ -63,6 +63,7 @@ async function show(view, arg = null) {
   const content = $("#content"), actions = $("#actions"), title = $("#view-title");
   actions.replaceChildren(); title.textContent = "";
   clearInterval(dlPoll); dlPoll = null;
+  clearInterval(linkPoll); linkPoll = null;
   if (view === "downloads") return showDownloads(arg);
   if (view === "recs") return showRecs(arg);
   if (view === "sync") return showSync();
@@ -71,6 +72,7 @@ async function show(view, arg = null) {
   if (view === "settings") return showSettings();
   if (view === "taghistory") return showTagHistory();
   if (view === "smart") return showSmart(arg);
+  if (view === "linked") return showLinked(arg);
   if (view === "smartedit") return editSmart(arg);
   const q = $("#search").value.trim();
 
@@ -569,7 +571,7 @@ const remoteState = () => live.players.find((p) => p.id === live.target)?.state;
 
 function localState() {
   const t = state.queue[state.current];
-  return { track_id: t?.id, title: t?.title, artist: t?.artist, album: t?.album, position: audio.currentTime || 0,
+  return { track_id: t?.src ? undefined : t?.id, title: t?.title, artist: t?.artist, album: t?.album, position: audio.currentTime || 0,
            duration: audio.duration || t?.duration || 0, paused: audio.paused, volume: userVolume, queue_index: state.current };
 }
 let lastReport = 0, lastSave = 0;
@@ -580,7 +582,7 @@ function reportState(force = true) {
   send({ type: "state", state: localState() });
   const t = state.queue[state.current];
   // Save the position for handoff (every 10 s while playing, and on pause).
-  if (t && (force || now - lastSave > 10000)) {
+  if (t && !t.src && (force || now - lastSave > 10000)) {
     lastSave = now;
     api("/queue/position", { method: "PUT", body: { queue_index: state.current, position: audio.currentTime || 0, track_id: t.id } }).catch(() => {});
   }
@@ -776,6 +778,7 @@ async function showSettings(banner) {
       ...toggles),
     network,
     devicesSection(),
+    linkedSection(),
     backupSection(),
     playbackSection(),
     el("div", { class: "savebar" }, save, msg),
@@ -870,9 +873,13 @@ function devicesSection() {
             try {
               const r = await api("/pairing", { method: "POST", body: { name: name.value.trim() || "Phone", address: addr.value || null } });
               const img = el("img", { class: "qr", alt: "Pairing QR code" }); img.src = r.qr;
+              const linkBox = el("input", { type: "text", readonly: "", value: r.link });
               out.replaceChildren(img,
                 el("div", { class: "hint" }, "In the NoTrackTunes app: Connect → Scan QR code. The code contains a new access token for this device only — don't share it. " +
                   "Close this when you're done."),
+                el("label", {}, "Linking another computer instead? Copy this link and paste it there under ⚙ Settings → Linked devices:"),
+                linkBox,
+                el("button", { class: "small", onclick: (ev) => { ev.preventDefault(); navigator.clipboard?.writeText(r.link).catch(() => {}); linkBox.select(); ev.target.textContent = "Copied"; } }, "Copy link"), " ",
                 el("button", { class: "small", onclick: () => { out.replaceChildren(); render(); } }, "Done"));
             } catch (err) { out.replaceChildren(el("div", { class: "error" }, err.message)); }
           } }, "Show pairing QR code"), out);
@@ -959,6 +966,100 @@ $("#new-playlist").addEventListener("click", async () => {
   const name = prompt("Playlist name");
   if (name?.trim()) { const p = await api("/playlists", { method: "POST", body: { name } }); await loadPlaylists(); show("playlist", p.id); }
 });
+
+// ---------- linked devices: browse / stream / copy from your other NoTrackTunes ----------
+async function loadLinked() {
+  const d = await api("/links").catch(() => ({ devices: [] }));
+  $("#linkedlist").replaceChildren(...d.devices.map((x) =>
+    el("button", { "data-view": "linked", "data-arg": String(x.id), onclick: () => show("linked", x.id) }, `🔗 ${x.name}`)));
+  $("#linked-head").hidden = !d.devices.length;
+}
+
+let linkPoll = null;
+async function showLinked(id) {
+  const devs = (await api("/links")).devices;
+  const dev = devs.find((d) => d.id === id);
+  if (!dev) return show("tracks");
+  $("#view-title").textContent = `🔗 ${dev.name}`;
+  const content = $("#content");
+  const search = el("input", { type: "search", placeholder: `Search ${dev.name}…` });
+  const status = el("div", { class: "hint" });
+  const table = el("div");
+  let tracks = [];
+  const play = (i) => {
+    state.queue = tracks.map((t) => ({ ...t, src: `/api/links/${id}/tracks/${t.id}/stream`, cover: `/api/links/${id}/tracks/${t.id}/cover` }));
+    playIndex(i);
+  };
+  const copy = async (ids) => {
+    try { await api(`/links/${id}/copy`, { method: "POST", body: { track_ids: ids } }); poll(); }
+    catch (err) { status.className = "error"; status.textContent = err.message; }
+  };
+  async function load() {
+    table.replaceChildren(el("p", { class: "empty" }, "Loading…"));
+    try { tracks = await api(`/links/${id}/tracks` + (search.value.trim() ? `?q=${encodeURIComponent(search.value.trim())}` : "")); }
+    catch (err) { table.replaceChildren(el("p", { class: "error" }, err.message)); return; }
+    const missing = tracks.filter((t) => !t.have).length;
+    status.className = "hint";
+    status.textContent = `${tracks.length} songs, ${missing} of them not in this library. ▶ streams from ${dev.name}; ⬇ copies the file here (into “Linked/${dev.name}” in your download folder).`;
+    if (!tracks.length) return table.replaceChildren(el("p", { class: "empty" }, "Nothing here."));
+    table.replaceChildren(el("table", {}, el("tbody", {}, ...tracks.map((t, i) => el("tr", { class: "track" },
+      el("td", { class: "act" }, el("button", { class: "show", title: "Play (stream)", onclick: () => play(i) }, "▶")),
+      el("td", {}, t.title ?? "?"), el("td", {}, t.artist ?? ""), el("td", {}, t.album ?? ""),
+      el("td", { class: "num" }, fmtTime(t.duration)),
+      el("td", { class: "act" }, t.have ? el("span", { title: "Already in this library" }, "✓")
+        : el("button", { class: "show", title: "Copy to this library", onclick: (e) => { e.target.disabled = true; copy([t.id]); } }, "⬇")))))));
+  }
+  async function poll() {
+    clearInterval(linkPoll);
+    const tick = async () => {
+      const jobs = (await api("/links").catch(() => ({ jobs: [] }))).jobs.filter((j) => j.device === dev.name);
+      const j = jobs[jobs.length - 1];
+      if (!j) return;
+      jobBox.replaceChildren(el("div", { class: "hint" },
+        `${j.running ? "Copying" : "Copied"}: ${j.done} of ${j.total}` + (j.skipped ? `, ${j.skipped} already here` : "") +
+        (j.failed ? `, ${j.failed} failed` : "") + (j.current ? ` — ${j.current}` : "")),
+        ...(j.running ? [el("button", { class: "small", onclick: () => api(`/links/jobs/${j.id}/cancel`, { method: "POST" }) }, "Stop")] : []));
+      if (!j.running) { clearInterval(linkPoll); linkPoll = null; loadStats(); load(); }
+    };
+    tick(); linkPoll = setInterval(tick, 1500);
+  }
+  const jobBox = el("div");
+  $("#actions").append(
+    el("button", { onclick: () => { if (confirm(`Copy every song from ${dev.name} that isn't in this library yet?`)) copy(null); } }, "⬇ Copy everything I don't have"));
+  search.addEventListener("keydown", (e) => { if (e.key === "Enter") load(); });
+  content.replaceChildren(el("div", { class: "dl-form" }, search), status, jobBox, table);
+  load(); poll();
+}
+
+function linkedSection() {
+  const sec = el("section", {}, el("h4", {}, "Linked devices (your other computers)"));
+  const body = el("div");
+  sec.append(el("div", { class: "hint" },
+    "Link another computer running NoTrackTunes to stream its music here and copy songs over. On the other computer: " +
+    "⚙ Settings → Encrypted access → Show pairing QR code → Copy link. Paste the link here. For both directions, link each to the other."), body);
+  async function render(note = "") {
+    const d = await api("/links").catch(() => ({ devices: [] }));
+    const name = el("input", { type: "text", placeholder: "Name, e.g. Desktop PC", maxlength: "60" });
+    const link = el("input", { type: "text", placeholder: "notracktunes://pair?…", autocomplete: "off", spellcheck: "false" });
+    const msg = el("div", { class: "hint" }, note);
+    body.replaceChildren(
+      ...d.devices.map((x) => el("div", { class: "device-row" }, el("span", {}, `🔗 ${x.name} — ${x.url}${x.pinned ? " (encrypted, pinned)" : ""}`),
+        el("button", { class: "small", onclick: async () => {
+          if (!confirm(`Unlink ${x.name}? Songs already copied stay.`)) return;
+          await api(`/links/${x.id}`, { method: "DELETE" }); render(); loadLinked();
+        } }, "Unlink"))),
+      el("label", {}, "Name"), name, el("label", {}, "Pairing link from the other computer"), link,
+      el("button", { onclick: async (e) => {
+        e.preventDefault(); msg.className = "hint"; msg.textContent = "Connecting…";
+        try {
+          const r = await api("/links", { method: "POST", body: { name: name.value.trim() || "My other computer", link: link.value.trim() } });
+          render(`Linked — ${r.tracks} songs there. Open it in the sidebar under Linked devices.`); loadLinked();
+        } catch (err) { msg.className = "error"; msg.textContent = err.message; }
+      } }, "Link"), msg);
+  }
+  render();
+  return sec;
+}
 
 // ---------- smart playlists ----------
 const SMART_FIELDS = {
@@ -1126,19 +1227,20 @@ function playIndex(i, startAt = 0, autoplay = true) {
   }
   state.current = i;
   const t = state.queue[i];
-  startListen(t);
+  const linked = !!t.src;   // a song from a linked device, streamed through this engine
+  if (!linked) startListen(t); else listen.track = null;   // plays of linked songs count on their own device
   rgFactor = gainFor(t); applyVolume();
-  audio.src = `/api/tracks/${t.id}/stream`;
+  audio.src = t.src ?? `/api/tracks/${t.id}/stream`;
   if (startAt > 0) audio.addEventListener("loadedmetadata", () => { audio.currentTime = startAt; }, { once: true });
   if (autoplay) audio.play().catch(() => {});
   $("#resume").hidden = true;
   $("#np-title").textContent = t.title ?? "";
   $("#np-artist").textContent = [t.artist, t.album].filter(Boolean).join(" — ");
   document.title = `${t.title} · NoTrackTunes`;
-  setCover(`/api/tracks/${t.id}/cover`);
-  loadLyrics(t.id);
+  setCover(t.cover ?? `/api/tracks/${t.id}/cover`);
+  if (!linked) loadLyrics(t.id);
   if ("mediaSession" in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: t.title ?? "", artist: t.artist ?? "", album: t.album ?? "" });
-  api("/queue", { method: "PUT", body: { track_ids: state.queue.map((x) => x.id), current: i } }).catch(() => {});
+  if (!linked) api("/queue", { method: "PUT", body: { track_ids: state.queue.map((x) => x.id), current: i } }).catch(() => {});
   if (["queue", "tracks", "playlist"].includes(state.view)) highlightPlaying();
 }
 // ---- lyrics (only from the song's own file / .lrc next to it) ----
@@ -1266,6 +1368,7 @@ async function boot() {
     : "🔒 Offline mode: no external connections";
   await loadPlaylists();
   loadSmart();
+  loadLinked();
   const stats = await api("/library/stats");
   if (!stats.library_paths.length) {
     try { await api("/settings"); return showSettings("👋 Welcome! Choose your music folder to get started, then click “Save & apply”."); } catch {}

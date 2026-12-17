@@ -360,3 +360,17 @@ a VPN), and what you search for and download. NoTrackTunes itself only talks to 
 - **Windows / Linux:** `notracktunes desktop` opens NoTrackTunes in its own window (install with
   `uv tool install 'notracktunes[desktop]'`). Windows uses the built-in WebView2, Linux uses Qt WebEngine from pip.
   Ready-made downloads for all three systems are built by `.github/workflows/desktop-release.yml` when you push a version tag.
+
+## Linked devices: stream and copy between your computers
+
+Link two computers running NoTrackTunes (e.g. laptop and desktop) to play each other's music and copy files across:
+
+1. On the computer **with** the music: ⚙ Settings → Encrypted access → turn it on → **Show pairing QR code** → **Copy link**.
+2. On the other computer: ⚙ Settings → **Linked devices** → paste the link → **Link**.
+3. The linked computer appears in the sidebar under **Linked devices**: ▶ streams a song from it, ⬇ copies one song,
+   **Copy everything I don't have** copies all songs missing here (into `Linked/<name>` in your download folder).
+   Copied files are checked like downloads; songs you already have are skipped.
+
+The connection is encrypted and pinned to that computer's certificate (checked before the token is sent). For both
+directions, link each computer to the other. Unlinking keeps the songs already copied; removing the pairing on the
+other computer locks this link out. Your phone streams from your server as before (pair it by QR).
