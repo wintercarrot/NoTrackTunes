@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -12,12 +14,34 @@ android {
         applicationId = "app.notracktunes"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
+    }
+
+    // Release signing: env vars (CI) or android/keystore.properties (local, gitignored). Never commit keys.
+    val keyProps = Properties().apply {
+        rootProject.file("keystore.properties").takeIf { it.isFile }?.inputStream()?.use { load(it) }
+    }
+    fun secret(env: String, prop: String): String? = System.getenv(env) ?: keyProps.getProperty(prop)
+    val storePath = secret("NTT_KEYSTORE", "storeFile")
+    signingConfigs {
+        if (storePath != null) create("release") {
+            storeFile = rootProject.file(storePath)
+            storePassword = secret("NTT_KEYSTORE_PASSWORD", "storePassword")
+            keyAlias = secret("NTT_KEY_ALIAS", "keyAlias")
+            keyPassword = secret("NTT_KEY_PASSWORD", "keyPassword")
+        }
+    }
+
+    // F-Droid / reproducibility: no Google-encrypted dependency blob in the APK.
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
     }
 
     buildTypes {
         release {
+            signingConfigs.findByName("release")?.let { signingConfig = it }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

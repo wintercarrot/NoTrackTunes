@@ -265,6 +265,13 @@ JAVA_HOME=/opt/homebrew/opt/openjdk@21 ./gradlew assembleDebug
 adb install app/build/outputs/apk/debug/app-debug.apk   # or copy the APK to the phone and open it
 ```
 
+**Release builds** are minified (≈3 MB) and signed. Put your key in `android/keystore.properties`
+(gitignored; `storeFile`, `storePassword`, `keyAlias`, `keyPassword`), then run `./gradlew assembleRelease`.
+**Back up the keystore:** Android only installs updates signed with the same key.
+Pushing a tag like `v0.2.0` runs `.github/workflows/android-release.yml`, which builds the signed APK
+(the key comes from repository secrets) and attaches it with a SHA-256 checksum to a GitHub release.
+The APK contains no Google dependency-metadata blob, so it is ready for F-Droid.
+
 **No server?** Tap "Use without a server" to play the music stored on the phone, fully offline. You can connect a server later from the More tab.
 
 **Connect the phone to your server:**
