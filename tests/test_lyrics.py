@@ -65,3 +65,4 @@ def test_lyrics_from_lrclib(tmp_path, monkeypatch):
     assert cl.get(f"/api/tracks/{ids['Song A']}/lyrics").json()["source"] == "lrc" and len(asked) == 1
     assert cl.get(f"/api/tracks/{ids['Song B']}/lyrics").status_code == 404
     assert cl.get(f"/api/tracks/{ids['Song B']}/lyrics").status_code == 404 and len(asked) == 2  # miss remembered
+    assert cl.get(f"/api/tracks/{ids['Song B']}/lyrics?online=true").status_code == 404 and len(asked) == 3  # asked again on request

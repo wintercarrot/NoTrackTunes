@@ -468,13 +468,14 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
         return FileResponse(path, media_type=mime, headers={"Cache-Control": "private, max-age=3600"})
 
     @app.get("/api/tracks/{track_id}/lyrics", dependencies=auth)
-    def lyrics(track_id: int):
+    def lyrics(track_id: int, online: bool = False):
+        """online=true: the user asked to search LRCLIB again (ignores the "not found" memory)."""
         from .lyrics import cached, fetch_online, lyrics_for
         path = _track_path(track_id)
         found = lyrics_for(path) or cached(config.data_dir, track_id)
         if found is None and config.features.lyrics_online:
             row = db.execute("SELECT title, artist, album, duration FROM tracks WHERE id = ?", (track_id,))[0]
-            found = fetch_online(path, config.data_dir, track_id, dict(row))
+            found = fetch_online(path, config.data_dir, track_id, dict(row), force=online)
         if found is None:
             raise HTTPException(404, "No lyrics in this file")
         return found
@@ -859,6 +860,15 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
     @app.get("/api/links/{lid}/tracks/{tid}/stream", dependencies=auth)
     def links_stream(lid: int, tid: int, request: Request):
         return _relay(lid, f"/api/tracks/{tid}/stream", request, "song")
+
+    @app.get("/api/links/{lid}/tracks/{tid}/lyrics", dependencies=auth)
+    def links_lyrics(lid: int, tid: int, online: bool = False):
+        from .links import LinkError
+        try:
+            _, peer = links.peer(lid)
+            return peer.json(f"/api/tracks/{int(tid)}/lyrics" + ("?online=true" if online else ""))
+        except LinkError as e:
+            raise HTTPException(404 if e.status == 404 else e.status, str(e))
 
     @app.get("/api/links/{lid}/tracks/{tid}/cover", dependencies=auth)
     def links_cover(lid: int, tid: int, request: Request):

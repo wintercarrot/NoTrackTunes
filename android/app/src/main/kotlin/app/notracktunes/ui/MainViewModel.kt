@@ -38,7 +38,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var detail by mutableStateOf<PlaylistDetail?>(null); private set
     var smartLists by mutableStateOf<List<app.notracktunes.data.SmartPlaylist>>(emptyList()); private set
     var smartDetail by mutableStateOf<app.notracktunes.data.SmartDetail?>(null); private set
-    suspend fun lyrics(trackId: Int) = app.lyrics.get(api(), trackId)
+    suspend fun lyrics(trackId: Int, online: Boolean = false) = app.lyrics.get(api(), trackId, online)
+    /** Server has "Lyrics from LRCLIB" turned on. */
+    var lyricsOnline by mutableStateOf(false); private set
     fun openSmart(id: Int) = launchSafe { smartDetail = api()?.smart(id) }
     var albumTracks by mutableStateOf<List<Track>>(emptyList()); private set
     var artists by mutableStateOf<List<String>>(emptyList()); private set
@@ -104,6 +106,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         artists = a.artists()
         genres = a.genres()
         serverQueue = a.queue()
+        lyricsOnline = try { a.features()["lyrics_online"] == true } catch (_: ApiException) { false }
     }
 
     // ---- one search for everything (shown above every tab) ----

@@ -94,7 +94,8 @@ class Api(val base: HttpUrl, private val http: OkHttpClient) {
     suspend fun albums(): List<Album> = call("GET", "api/albums")
     suspend fun playlists(): List<Playlist> = call("GET", "api/playlists")
     suspend fun search(q: String): SearchResult = call("GET", "api/search", query = mapOf("q" to q))
-    suspend fun lyrics(trackId: Int): Lyrics = call("GET", "api/tracks/$trackId/lyrics")
+    suspend fun lyrics(trackId: Int, online: Boolean = false): Lyrics =
+        call("GET", "api/tracks/$trackId/lyrics", query = if (online) mapOf("online" to "true") else emptyMap())
     suspend fun smartPlaylists(): List<SmartPlaylist> = call("GET", "api/smart")
     suspend fun smart(id: Int): SmartDetail = call("GET", "api/smart/$id")
     suspend fun artists(): List<String> = call("GET", "api/artists")

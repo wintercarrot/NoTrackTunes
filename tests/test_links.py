@@ -28,6 +28,7 @@ def device_b(tmp_path):
     music = tmp_path / "b-music"
     make_wav(music / "Artist" / "Album" / "one.wav", title="One", artist="Artist", album="Album")
     make_wav(music / "Artist" / "Album" / "two.wav", title="Two", artist="Artist", album="Album")
+    (music / "Artist" / "Album" / "one.lrc").write_text("[00:00.50]Linked line\n")
     cert, key = generate_cert(tmp_path / "b-tls")
     port = _free_port()
     cfg = Config(library_paths=(music,), data_dir=tmp_path / "b-data", api_token=TOKEN, tls_cert=cert, tls_key=key,
@@ -87,3 +88,11 @@ def test_wrong_pin_never_sends_token(tmp_path, device_b):
     r = a.post("/api/links", json={"name": "x", "link": "notracktunes://pair?" + urllib.parse.urlencode(q)})
     assert r.status_code == 502 and "certificate" in r.json()["detail"]
     assert a.post("/api/links", json={"name": "x", "link": "https://example.com"}).status_code == 422
+
+
+def test_linked_lyrics(tmp_path, device_b):
+    a, _, _ = _a(tmp_path)
+    lid = a.post("/api/links", json={"name": "B", "link": device_b[0]}).json()["id"]
+    ids = {t["title"]: t["id"] for t in a.get(f"/api/links/{lid}/tracks").json()}
+    assert a.get(f"/api/links/{lid}/tracks/{ids['One']}/lyrics").json()["synced"][0]["line"] == "Linked line"
+    assert a.get(f"/api/links/{lid}/tracks/{ids['Two']}/lyrics").status_code == 404

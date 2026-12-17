@@ -1264,22 +1264,30 @@ function playIndex(i, startAt = 0, autoplay = true) {
   $("#np-artist").textContent = [t.artist, t.album].filter(Boolean).join(" — ");
   document.title = `${t.title} · NoTrackTunes`;
   setCover(t.cover ?? `/api/tracks/${t.id}/cover`);
-  if (!linked) loadLyrics(t.id);
+  loadLyrics(lyricsUrl(t));
   if ("mediaSession" in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: t.title ?? "", artist: t.artist ?? "", album: t.album ?? "" });
   if (!linked) api("/queue", { method: "PUT", body: { track_ids: state.queue.map((x) => x.id), current: i } }).catch(() => {});
   if (["queue", "tracks", "playlist"].includes(state.view)) highlightPlaying();
 }
-// ---- lyrics (only from the song's own file / .lrc next to it) ----
+// ---- lyrics (the song's own file / .lrc next to it; optionally LRCLIB) ----
+const lyricsUrl = (t) => (t?.src ? t.src.replace(/\/stream$/, "/lyrics") : t ? `/api/tracks/${t.id}/lyrics` : null);
 let lyrics = null, lyricsFor = null, lyricLine = -1;
-async function loadLyrics(id) {
-  lyricsFor = id; lyrics = null; lyricLine = -1;
-  if ($("#lyrics").hidden) return;
+async function loadLyrics(url, online = false) {
+  lyricsFor = url; lyrics = null; lyricLine = -1;
+  if ($("#lyrics").hidden || !url) return;
   const body = $("#lyrics-body");
-  body.replaceChildren(el("p", { class: "hint" }, "…"));
-  try { lyrics = await api(`/tracks/${id}/lyrics`); } catch { lyrics = null; }
-  if (lyricsFor !== id) return;
-  if (!lyrics) return body.replaceChildren(el("p", { class: "hint" },
-    "No lyrics in this file. Add them to the file's tags, or put a .lrc file with the same name next to it."));
+  body.replaceChildren(el("p", { class: "hint" }, online ? "Searching LRCLIB…" : "Loading…"));
+  try { lyrics = await fetch(url + (online ? "?online=true" : ""), { credentials: "same-origin" })
+    .then((r) => (r.ok ? r.json() : null)); } catch { lyrics = null; }
+  if (lyricsFor !== url) return;
+  if (!lyrics) {
+    const parts = [el("p", { class: "hint" }, online ? "LRCLIB doesn't have lyrics for this song either."
+      : "No lyrics for this song. Add them to the file's tags, or put a .lrc file with the same name next to it.")];
+    if (state.features.lyrics_online) parts.push(el("button", { onclick: () => loadLyrics(url, true) }, "🔎 Search LRCLIB again"));
+    else parts.push(el("p", { class: "hint" }, "Or turn on “Lyrics from LRCLIB” in Settings to fetch them online."),
+                    el("button", { onclick: () => { $("#search").value = ""; show("settings"); } }, "Open Settings"));
+    return body.replaceChildren(...parts);
+  }
   if (lyrics.synced) {
     body.replaceChildren(...lyrics.synced.map((l, i) => el("p", { class: "lyric", "data-i": String(i), onclick: () => { audio.currentTime = l.t; } }, l.line || "♪")));
   } else body.replaceChildren(...lyrics.plain.split("\n").map((l) => el("p", {}, l)));
@@ -1298,7 +1306,7 @@ audio.addEventListener("timeupdate", () => {
 $("#lyrics-btn").addEventListener("click", () => {
   const box = $("#lyrics"); box.hidden = !box.hidden;
   const id = state.queue[state.current]?.id;
-  if (!box.hidden && id) loadLyrics(id);
+  if (!box.hidden && id) loadLyrics(lyricsUrl(state.queue[state.current]));
   else if (!box.hidden) $("#lyrics-body").replaceChildren(el("p", { class: "hint" }, "Play a song to see its lyrics."));
 });
 $("#lyrics-close").addEventListener("click", () => { $("#lyrics").hidden = true; });

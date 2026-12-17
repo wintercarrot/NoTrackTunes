@@ -157,7 +157,7 @@ def _from_text(text: str, source: str) -> dict | None:
     return {"source": source, "synced": None, "plain": _CTRL.sub("", text).strip()}
 
 
-def fetch_online(path: Path, data_dir: Path, track_id: int, meta: dict, request=None) -> dict | None:
+def fetch_online(path: Path, data_dir: Path, track_id: int, meta: dict, request=None, force: bool = False) -> dict | None:
     """Ask LRCLIB once; remember misses for two weeks. Returns parsed lyrics or None."""
     from .net import NetError, request_json
     request = request or request_json
@@ -166,7 +166,7 @@ def fetch_online(path: Path, data_dir: Path, track_id: int, meta: dict, request=
         return None
     miss = _cache_dir(data_dir) / f"{int(track_id)}.none"
     try:
-        if time.time() - miss.stat().st_mtime < RETRY_MISSING:
+        if not force and time.time() - miss.stat().st_mtime < RETRY_MISSING:
             return None
     except OSError:
         pass

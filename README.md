@@ -349,7 +349,11 @@ the music (tap a line to jump there). Downloaded songs keep their lyrics on the 
 Optional, off by default: turn on **Lyrics from LRCLIB** (`lyrics_online`) in Settings. When a song has no lyrics of its
 own, NoTrackTunes asks [LRCLIB](https://lrclib.net) (free, open, no account) once, sending only artist, title, album and
 length, and saves the answer as a `.lrc` next to the song (or in the data folder if the music folder isn't writable).
-After that it works offline. Songs LRCLIB doesn't know are asked again after two weeks at the earliest.
+After that it works offline. Songs LRCLIB doesn't know are asked again after two weeks at the earliest, or right away
+with **Search LRCLIB again** in the lyrics view.
+
+Lyrics show in the web player (also in the Mac/Windows/Linux apps), in the app's big player, in the app's remote player
+(for a song playing on another device; tapping a line seeks there), and for songs streamed from a linked computer.
 
 ### Soulseek (via slskd)
 

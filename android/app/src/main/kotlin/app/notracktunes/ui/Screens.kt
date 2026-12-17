@@ -338,15 +338,8 @@ fun PlayerScreen(player: PlayerConnection, vm: MainViewModel, onClose: () -> Uni
         }
         val showLyrics = lyricsToggle.value
         val trackId = player.currentId?.toIntOrNull()
-        var lyrics by remember { mutableStateOf<app.notracktunes.data.Lyrics?>(null) }
-        var lyricsLoaded by remember { mutableStateOf(false) }
-        LaunchedEffect(trackId, showLyrics) {
-            lyricsLoaded = false; lyrics = null
-            if (showLyrics && trackId != null) lyrics = vm.lyrics(trackId)
-            lyricsLoaded = true
-        }
         if (showLyrics) {
-            LyricsView(lyrics, lyricsLoaded, trackId != null, player.position, Modifier.weight(1f).fillMaxWidth()) { ms -> c?.seekTo(ms); player.refresh() }
+            LyricsPanel(vm, trackId, player.position, Modifier.weight(1f).fillMaxWidth()) { ms -> c?.seekTo(ms); player.refresh() }
         } else {
             Spacer(Modifier.weight(1f))
             Cover(player.artworkUri, Modifier.size(280.dp), player.artworkData)
@@ -383,9 +376,26 @@ fun PlayerScreen(player: PlayerConnection, vm: MainViewModel, onClose: () -> Uni
     }
 }
 
-/** Lyrics from the song's file; synced lines follow the music and can be tapped to jump there. */
+/** Loads the lyrics of [trackId] (cached on the phone) and offers an online search if the server allows it. */
 @Composable
-private fun LyricsView(lyrics: app.notracktunes.data.Lyrics?, loaded: Boolean, hasTrack: Boolean, positionMs: Long, modifier: Modifier, seek: (Long) -> Unit) {
+private fun LyricsPanel(vm: MainViewModel, trackId: Int?, positionMs: Long, modifier: Modifier, seek: (Long) -> Unit) {
+    var lyrics by remember { mutableStateOf<app.notracktunes.data.Lyrics?>(null) }
+    var loaded by remember { mutableStateOf(false) }
+    var online by remember(trackId) { mutableStateOf(false) }
+    LaunchedEffect(trackId, online) {
+        loaded = false; lyrics = null
+        if (trackId != null) lyrics = vm.lyrics(trackId, online)
+        loaded = true
+    }
+    LyricsView(lyrics, loaded, trackId != null, positionMs, modifier, seek,
+        searchOnline = if (vm.lyricsOnline && vm.serverOnline != false && !online) ({ online = true }) else null,
+        searchedOnline = online, onlineOff = !vm.lyricsOnline)
+}
+
+/** Lyrics; synced lines follow the music and can be tapped to jump there. */
+@Composable
+private fun LyricsView(lyrics: app.notracktunes.data.Lyrics?, loaded: Boolean, hasTrack: Boolean, positionMs: Long, modifier: Modifier,
+                       seek: (Long) -> Unit, searchOnline: (() -> Unit)? = null, searchedOnline: Boolean = false, onlineOff: Boolean = false) {
     val synced = lyrics?.synced
     val current = synced?.let { s -> s.indexOfLast { it.t * 1000 <= positionMs + 200 } } ?: -1
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
@@ -394,8 +404,13 @@ private fun LyricsView(lyrics: app.notracktunes.data.Lyrics?, loaded: Boolean, h
         when {
             !hasTrack -> Text("Nothing playing", color = MaterialTheme.colorScheme.onSurfaceVariant)
             !loaded -> androidx.compose.material3.CircularProgressIndicator()
-            lyrics == null -> Text("No lyrics in this file.\nAdd them to the song's tags, or put a .lrc file with the same name next to it.",
-                color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            lyrics == null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(if (searchedOnline) "LRCLIB doesn't have lyrics for this song either."
+                     else "No lyrics for this song.\nAdd them to the song's tags, or put a .lrc file with the same name next to it." +
+                          if (onlineOff) "\n\nOr turn on “Lyrics from LRCLIB” in the server's Settings to fetch them online." else "",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                searchOnline?.let { Spacer(Modifier.height(12.dp)); OutlinedButton(onClick = it) { Text("Search LRCLIB again") } }
+            }
             synced != null -> LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                 itemsIndexed(synced) { i, l ->
                     Text(l.line.ifBlank { "♪" }, Modifier.fillMaxWidth().clickable { seek((l.t * 1000).toLong()) }.padding(vertical = 6.dp),
@@ -418,16 +433,21 @@ private fun RemotePlayerScreen(vm: MainViewModel, remote: LivePlayer, onClose: (
     LaunchedEffect(remote.id, st.trackId) { vm.refreshQueue() }
     val pos = (st.position + if (!st.paused && st.updated > 0) (now - st.updated).coerceAtLeast(0.0) else 0.0).coerceAtMost(st.duration.takeIf { it > 0 } ?: Double.MAX_VALUE)
     var drag by remember { mutableStateOf<Float?>(null) }
+    var showLyrics by rememberSaveable { mutableStateOf(false) }
     val q = vm.serverQueue
     LazyColumn(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).systemBarsPadding().padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 IconButton(onClick = onClose) { Icon(Icons.Filled.KeyboardArrowDown, "Close") }
-                TextButton(onClick = onDevices) { Icon(Icons.Filled.Devices, null); Spacer(Modifier.width(6.dp)); Text(remote.name) }
+                Row {
+                    TextButton(onClick = { showLyrics = !showLyrics }) { Text(if (showLyrics) "Cover" else "Lyrics") }
+                    TextButton(onClick = onDevices) { Icon(Icons.Filled.Devices, null); Spacer(Modifier.width(6.dp)); Text(remote.name) }
+                }
             }
             Spacer(Modifier.height(16.dp))
-            Cover(vm.coverUrl(st.trackId), Modifier.size(260.dp))
+            if (showLyrics) LyricsPanel(vm, st.trackId, (pos * 1000).toLong(), Modifier.fillMaxWidth().height(320.dp)) { ms -> vm.remoteSeek(remote.id, ms / 1000.0) }
+            else Cover(vm.coverUrl(st.trackId), Modifier.size(260.dp))
             Spacer(Modifier.height(24.dp))
             Text(st.title ?: "Nothing playing", style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(st.artist ?: "", color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
