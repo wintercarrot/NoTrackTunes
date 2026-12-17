@@ -211,14 +211,8 @@ fun MainScreen(vm: MainViewModel, player: PlayerConnection, settings: ServerSett
         }
     }) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
-            when (tab) {
-                Tab.Library -> LibraryTab(vm, player)
-                Tab.Albums -> AlbumsTab(vm, player)
-                Tab.Playlists -> PlaylistsTab(vm, player)
-                Tab.Queue -> QueueTab(vm, player)
-                Tab.More -> MoreTab(vm, settings, player)
-            }
-            Column {
+          Column(Modifier.fillMaxSize()) {
+            // Banners sit above the content (never on top of the search or the list).
                 if (vm.serverOnline == false) Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
                     Text(if (vm.accessRevoked) "This phone's access was removed on the server. Downloaded songs (✓) still play; to reconnect: More → Disconnect, then pair again."
                          else "Server not reachable. Showing the library as last loaded; only downloaded songs (✓) can play.",
@@ -236,7 +230,18 @@ fun MainScreen(vm: MainViewModel, player: PlayerConnection, settings: ServerSett
                         }
                     }
                 }
+            if (tab != Tab.More) GlobalSearchBar(vm)
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                if (tab != Tab.More && vm.searchText.isNotBlank()) SearchScreen(vm, player)
+                else when (tab) {
+                    Tab.Library -> LibraryTab(vm, player)
+                    Tab.Albums -> AlbumsTab(vm, player)
+                    Tab.Playlists -> PlaylistsTab(vm, player)
+                    Tab.Queue -> QueueTab(vm, player)
+                    Tab.More -> MoreTab(vm, settings, player)
+                }
             }
+          }
             vm.error?.let { ErrorBanner(it) { vm.error = null } }
             player.error?.let { ErrorBanner(it) {} }
         }

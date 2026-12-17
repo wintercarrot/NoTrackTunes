@@ -96,3 +96,14 @@ internal data class NameIn(val name: String)
 
 @Serializable
 internal data class TrackIdsIn(@SerialName("track_ids") val trackIds: List<Int>)
+
+@Serializable
+data class NameCount(val name: String, val tracks: Int = 0)
+
+@Serializable
+data class SearchResult(
+    val artists: List<NameCount> = emptyList(), val albums: List<Album> = emptyList(),
+    val genres: List<NameCount> = emptyList(), val playlists: List<Playlist> = emptyList(),
+    val smart: List<SmartPlaylist> = emptyList(), val tracks: List<Track> = emptyList(),
+    @SerialName("track_count") val trackCount: Int = 0,
+)

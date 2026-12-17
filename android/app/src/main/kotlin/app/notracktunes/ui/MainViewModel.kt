@@ -1,6 +1,7 @@
 package app.notracktunes.ui
 
 import app.notracktunes.data.Pairing
+import app.notracktunes.data.LocalSearch
 import app.notracktunes.data.Pinning
 import android.app.Application
 import androidx.compose.runtime.getValue
@@ -105,6 +106,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         serverQueue = a.queue()
     }
 
+    // ---- one search for everything (shown above every tab) ----
+    var searchText by mutableStateOf(""); private set
+    var searchResult by mutableStateOf<app.notracktunes.data.SearchResult?>(null); private set
+    private var globalJob: kotlinx.coroutines.Job? = null
+    fun globalSearch(q: String) {
+        searchText = q
+        globalJob?.cancel()
+        if (q.isBlank()) { searchResult = null; return }
+        globalJob = viewModelScope.launch {
+            delay(180)
+            val offline = localOnly || serverOnline == false
+            searchResult = if (offline) {
+                val pool = if (localOnly) localTracks else (tracks + app.downloads.tracks()).distinctBy { it.id }
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    LocalSearch.search(pool, q, playlists)
+                }
+            } else try { api()?.search(q) } catch (e: ApiException) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    LocalSearch.search(tracks, q, playlists)
+                }
+            }
+        }
+    }
+
     fun search(q: String) {
         query = q
         searchJob?.cancel()
@@ -135,7 +160,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openArtist(name: String) = launchSafe {
         browseTracks = if (localOnly) localTracks.filter { it.artist == name } else api()?.tracks(artist = name) ?: emptyList()
     }
-    fun openGenre(name: String) = launchSafe { browseTracks = api()?.tracks(genre = name) ?: emptyList() }
+    fun openGenre(name: String) = launchSafe {
+        browseTracks = if (localOnly) localTracks.filter { it.genre == name } else api()?.tracks(genre = name) ?: emptyList()
+    }
 
     // ---- playlist editing ----
     private fun edit(done: String? = null, block: suspend (Api) -> Unit) = launchSafe {

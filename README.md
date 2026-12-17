@@ -350,6 +350,12 @@ slot and lossless files; finished files are checked like every other download be
 **Privacy:** Soulseek is peer-to-peer — other users can see your Soulseek name, your IP address (unless slskd runs behind
 a VPN), and what you search for and download. NoTrackTunes itself only talks to your slskd.
 
+## Search
+
+One search box finds everything at once — artists, albums, genres, playlists (also smart ones) and songs — in the web UI
+and above every tab in the app. Case and accents don't matter ("beyonce" finds "Beyoncé"), every word must match somewhere
+("radiohead ok" finds the album *OK Computer*), and the best matches come first. In the app it also works offline.
+
 ## Desktop apps
 
 - **macOS:** a native app (Swift): its own window, a ♪ menu in the menu bar, media keys and Now Playing in Control Center.

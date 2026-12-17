@@ -195,9 +195,7 @@ fun LibraryTab(vm: MainViewModel, player: PlayerConnection) {
         Browse.Songs -> TrackList(vm, vm.tracks, player, header = {
             Column {
                 if (vm.localOnly) MusicPermission(vm)
-                OutlinedTextField(vm.query, { vm.search(it) }, leadingIcon = { Icon(Icons.Filled.Search, null) },
-                    placeholder = { Text("Search title, artist, album…") }, singleLine = true,
-                    modifier = Modifier.fillMaxWidth().padding(16.dp, 12.dp, 16.dp, 4.dp))
+                Spacer(Modifier.height(4.dp))
                 chips()
                 vm.stats?.let {
                     Text("${it.tracks} tracks · ${it.artists} artists · ${it.albums} albums",
@@ -455,4 +453,86 @@ fun QueueTab(vm: MainViewModel, player: PlayerConnection) {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------- search (one box for everything)
+
+@Composable
+fun GlobalSearchBar(vm: MainViewModel) {
+    OutlinedTextField(vm.searchText, { vm.globalSearch(it) }, leadingIcon = { Icon(Icons.Filled.Search, null) },
+        trailingIcon = { if (vm.searchText.isNotEmpty()) IconButton(onClick = { vm.globalSearch("") }) { Icon(Icons.Filled.Close, "Clear") } },
+        placeholder = { Text("Songs, artists, albums, genres, playlists…") }, singleLine = true,
+        modifier = Modifier.fillMaxWidth().padding(16.dp, 10.dp, 16.dp, 6.dp))
+}
+
+private sealed interface Opened {
+    data class Artist(val name: String) : Opened
+    data class Genre(val name: String) : Opened
+    data class AlbumOf(val album: String) : Opened
+    data class Pl(val id: Int) : Opened
+    data class Smart(val id: Int) : Opened
+}
+
+@Composable
+fun SearchScreen(vm: MainViewModel, player: PlayerConnection) {
+    var opened by remember(vm.searchText) { mutableStateOf<Opened?>(null) }
+    val o = opened
+    if (o != null) {
+        BackHandler { opened = null }
+        LaunchedEffect(o) {
+            when (o) {
+                is Opened.Artist -> vm.openArtist(o.name)
+                is Opened.Genre -> vm.openGenre(o.name)
+                is Opened.AlbumOf -> vm.openAlbum(o.album)
+                is Opened.Pl -> vm.openPlaylist(o.id)
+                is Opened.Smart -> vm.openSmart(o.id)
+            }
+        }
+        val (title, list) = when (o) {
+            is Opened.Artist -> o.name to vm.browseTracks
+            is Opened.Genre -> o.name to vm.browseTracks
+            is Opened.AlbumOf -> o.album to vm.albumTracks
+            is Opened.Pl -> (vm.detail?.name ?: "") to (vm.detail?.takeIf { it.id == o.id }?.tracks ?: emptyList())
+            is Opened.Smart -> ("✨ " + (vm.smartDetail?.name ?: "")) to (vm.smartDetail?.takeIf { it.id == o.id }?.tracks ?: emptyList())
+        }
+        TrackList(vm, list, player, header = {
+            Column {
+                BackTitle(title) { opened = null }
+                if (list.isNotEmpty()) PlayAllRow({ vm.play(player, list, 0) }, { vm.shuffle(player, list) },
+                    if (vm.localOnly) null else ({ vm.download(list) }), { vm.addToQueue(player, list) })
+            }
+        }) { i -> vm.play(player, list, i) }
+        return
+    }
+    val r = vm.searchResult
+    if (r == null) { Box(Modifier.fillMaxSize().padding(24.dp)) { LinearProgressIndicator(Modifier.fillMaxWidth()) }; return }
+    val empty = r.artists.isEmpty() && r.albums.isEmpty() && r.genres.isEmpty() && r.playlists.isEmpty() && r.smart.isEmpty() && r.tracks.isEmpty()
+    if (empty) { Text("Nothing found.", Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant); return }
+    TrackList(vm, r.tracks, player, header = {
+        Column {
+            @Composable fun head(t: String) = Text(t.uppercase(), Modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp),
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            @Composable fun row(title: String, sub: String, onClick: () -> Unit, cover: (@Composable () -> Unit)? = null) =
+                Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    cover?.let { it(); Spacer(Modifier.width(12.dp)) }
+                    Column(Modifier.weight(1f)) {
+                        Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    }
+                }
+            if (r.artists.isNotEmpty()) { head("Artists"); r.artists.forEach { a -> row(a.name, "Artist · ${a.tracks} songs", { opened = Opened.Artist(a.name) }) } }
+            if (r.albums.isNotEmpty()) { head("Albums"); r.albums.forEach { a ->
+                row(a.album, listOfNotNull("Album", a.artist, a.year?.toString()).joinToString(" · "), { opened = Opened.AlbumOf(a.album) }) {
+                    Cover(vm.albumCoverUrl(a.album, a.artist), Modifier.size(44.dp))
+                } } }
+            if (r.genres.isNotEmpty()) { head("Genres"); r.genres.forEach { g -> row(g.name, "Genre · ${g.tracks} songs", { opened = Opened.Genre(g.name) }) } }
+            if (r.playlists.isNotEmpty() || r.smart.isNotEmpty()) {
+                head("Playlists")
+                r.playlists.forEach { p -> row(p.name, "Playlist · ${p.tracks} songs", { opened = Opened.Pl(p.id) }) }
+                r.smart.forEach { p -> row("✨ " + p.name, "Smart playlist", { opened = Opened.Smart(p.id) }) }
+            }
+            if (r.tracks.isNotEmpty()) head(if (r.trackCount > r.tracks.size) "Songs (top ${r.tracks.size} of ${r.trackCount})" else "Songs")
+        }
+    }) { i -> vm.play(player, r.tracks, i) }
 }
