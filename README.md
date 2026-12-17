@@ -285,6 +285,9 @@ The token is encrypted with the Android Keystore and only ever sent to the serve
 
 **Devices (in the full player):**
 - **Remote control & play elsewhere:** the phone shows up as a player on your other devices (browser 🔊 menu) and can control them. "Play there" / "Play here" moves playback at the same position. This always works and needs nothing extra.
+- **Control another device fully:** while something plays on another device, the big player shows and controls it (seek, skip, volume, its queue).
+- **Pick a device, then play:** select a device under Devices and the songs you tap start there.
+- **Stay reachable when the app is closed** (More tab, off by default): your computer can still start music on the phone. Shows a silent notification.
 - **Multi-room speakers:** only if you enable the optional Snapcast feature; listed separately.
 
 **Also in the app:**
