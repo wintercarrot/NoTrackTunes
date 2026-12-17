@@ -181,7 +181,7 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
     if config.features.downloads and config.effective_download_path is not None:
         from .downloads import DownloadManager
         from .providers import builtin_providers
-        downloads = DownloadManager(db, providers if providers is not None else builtin_providers(),
+        downloads = DownloadManager(db, providers if providers is not None else builtin_providers(config),
                                     staging_root=config.data_dir / "staging",
                                     dest=config.effective_download_path)
 

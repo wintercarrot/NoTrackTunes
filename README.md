@@ -338,3 +338,11 @@ Playlists tab (play, shuffle, download). "Save as playlist" freezes the current 
 🎤 in the web player, **Lyrics** in the app's big player. Lyrics come only from your files: a `.lrc` file with the same
 name next to the song, or lyrics embedded in the tags (ID3 USLT/SYLT, Vorbis `LYRICS`, MP4 `©lyr`). Synced lyrics follow
 the music (tap a line to jump there). Nothing is fetched online. Downloaded songs keep their lyrics on the phone.
+
+### Soulseek (via slskd)
+
+If you run [slskd](https://github.com/slskd/slskd), add it in ⚙ Settings → Downloads (address, API key, and the folder
+slskd saves finished downloads to). "Soulseek" then appears next to yt-dlp in Downloads. Results prefer peers with a free
+slot and lossless files; finished files are checked like every other download before entering your library.
+**Privacy:** Soulseek is peer-to-peer — other users can see your Soulseek name, your IP address (unless slskd runs behind
+a VPN), and what you search for and download. NoTrackTunes itself only talks to your slskd.

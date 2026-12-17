@@ -714,7 +714,12 @@ async function showSettings(banner) {
   libs.value = (v.library_paths ?? []).join("\n");
 
   const extras = {
-    downloads: [text("download_path", "Download folder (optional, must be inside a music folder; default: the first one)")],
+    downloads: [text("download_path", "Download folder (optional, must be inside a music folder; default: the first one)"),
+      el("div", { class: "hint" }, "Optional: Soulseek through your own slskd. Soulseek is peer-to-peer — other users can see your Soulseek name, " +
+        "your IP address (unless slskd runs behind a VPN), and what you search for and download."),
+      text("slskd_url", "slskd address", "http://127.0.0.1:5030"),
+      secret("slskd_api_key", "slskd API key", "from slskd's config (web.authentication.api_keys)"),
+      text("slskd_downloads_dir", "slskd download folder", "the folder slskd saves finished downloads to")],
     recommendations: [text("listenbrainz_user", "ListenBrainz username")],
     scrobbling: [secret("listenbrainz_token", "ListenBrainz token", "from listenbrainz.org/settings")],
     sync: [text("device_name", "Name of this device", "e.g. laptop"),

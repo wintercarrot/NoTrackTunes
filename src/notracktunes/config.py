@@ -65,6 +65,10 @@ class Config:
     https_host: str = "0.0.0.0"
     snapcast_host: str = "127.0.0.1"
     snapcast_port: int = 4953
+    # Soulseek download provider through your own slskd (only used when downloads are on).
+    slskd_url: str | None = None
+    slskd_api_key: str | None = field(default=None, repr=False)
+    slskd_downloads_dir: Path | None = None
 
     @property
     def effective_sync_dir(self) -> Path | None:
@@ -131,6 +135,13 @@ class Config:
             local = u.hostname in ("127.0.0.1", "localhost", "::1")
             if u.scheme not in ("http", "https") or (u.scheme == "http" and not local):
                 raise ConfigError("syncthing_url must be https, or http only on localhost.")
+        if self.slskd_url:
+            u = urllib.parse.urlparse(self.slskd_url)
+            local = u.hostname in ("127.0.0.1", "localhost", "::1")
+            if u.scheme not in ("http", "https") or (u.scheme == "http" and not local):
+                raise ConfigError("slskd_url must be https, or http only on localhost.")
+        if self.slskd_downloads_dir is not None and not self.slskd_downloads_dir.is_dir():
+            raise ConfigError(f"slskd download folder not found: {self.slskd_downloads_dir}")
         if (self.tls_cert is None) != (self.tls_key is None):
             raise ConfigError("Set both tls_cert and tls_key, or neither.")
         for f in (self.tls_cert, self.tls_key):
@@ -214,7 +225,10 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None) -> 
     sd = env.get(f"{ENV_PREFIX}SYNC_DIR", data.get("sync_dir"))
     if sd:
         kwargs["sync_dir"] = Path(sd).expanduser().resolve()
-    for key in ("listenbrainz_token", "listenbrainz_user", "device_name", "syncthing_url", "syncthing_api_key"):
+    if sdl := env.get(f"{ENV_PREFIX}SLSKD_DOWNLOADS_DIR", data.get("slskd_downloads_dir")):
+        kwargs["slskd_downloads_dir"] = Path(sdl).expanduser().resolve()
+    for key in ("listenbrainz_token", "listenbrainz_user", "device_name", "syncthing_url", "syncthing_api_key",
+                "slskd_url", "slskd_api_key"):
         val = env.get(f"{ENV_PREFIX}{key.upper()}", data.get(key))
         if val:
             kwargs[key] = str(val).strip()
