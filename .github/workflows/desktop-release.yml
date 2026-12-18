@@ -12,6 +12,7 @@ permissions:
 jobs:
   build:
     strategy:
+      fail-fast: false   # one system failing doesn't cancel the others
       matrix:
         os: [macos-15, windows-latest, ubuntu-latest]   # a fixed macOS image: macos-latest queued for a long time
     runs-on: ${{ matrix.os }}

@@ -5,8 +5,13 @@
 set -eu
 cd "$(dirname "$0")"
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' ../../pyproject.toml | head -1)
-swift build -c release --arch arm64 --arch x86_64 2>/dev/null || swift build -c release
-BIN=$(swift build -c release --show-bin-path)/NoTrackTunes
+# Universal (Apple Silicon + Intel) if possible; the binary's folder depends on the flags, so ask with the same ones.
+if swift build -c release --arch arm64 --arch x86_64 2>/dev/null; then
+  BIN=$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/NoTrackTunes
+else
+  swift build -c release
+  BIN=$(swift build -c release --show-bin-path)/NoTrackTunes
+fi
 APP=build/NoTrackTunes.app
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/NoTrackTunes"
