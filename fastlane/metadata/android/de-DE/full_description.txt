@@ -1,0 +1,14 @@
+<p>NoTrackTunes spielt deine eigene Musiksammlung. Keine Konten, keine Werbung, kein Tracking: Mit allen Funktionen aus verbindet es sich nie mit dem Internet.</p>
+<p><b>Allein</b> ist es ein vollwertiger lokaler Musikplayer:</p>
+<ul>
+<li>Alle Musikordner auf dem Handy (interner Speicher und SD-Karte), Ordner ausblenden</li>
+<li>Titel, Alben (Cover-Raster), Künstler, Genres und Ordner, mit Sortierung</li>
+<li>Lückenlose Wiedergabe, ReplayGain, Equalizer, Bassverstärkung, Mono, Geschwindigkeit</li>
+<li>Zufall und Wiederholen, Schlaf-Timer, Wecker, Widget</li>
+<li>Offline-Radio: endlose Mixe ähnlicher Titel aus deiner eigenen Bibliothek</li>
+<li>Songtexte (eingebettet oder .lrc), Hörbücher merken sich die Position</li>
+<li>Teilen, Eigenschaften und Löschen für Titel auf dem Handy</li>
+<li>Helles, dunkles und schwarzes Design, Akzentfarben, Deutsch und Englisch</li>
+</ul>
+<p><b>Mit deinem eigenen NoTrackTunes-Server</b> (Computer oder NAS) kommen Playlists und intelligente Playlists, Bewertungen, Streaming und Downloads aufs Handy, Fernbedienung zwischen Geräten, Sonos, Podcasts, Tag-Bearbeitung mit MusicBrainz, Duplikatsuche und Statistiken dazu. Die Kopplung läuft über einen QR-Code und eine verschlüsselte Verbindung; nichts geht über eine Cloud.</p>
+<p>Einige optionale Serverfunktionen nutzen Onlinedienste (z. B. MusicBrainz oder ListenBrainz). Sie sind standardmäßig aus und werden vor dem Einschalten erklärt.</p>

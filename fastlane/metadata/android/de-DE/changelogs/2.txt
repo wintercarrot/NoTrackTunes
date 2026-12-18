@@ -1,0 +1,1 @@
+Erste öffentliche Version: lokaler Player mit Ordnern, Alben, Sortierung, Equalizer, Schlaf-Timer, Wecker, Widget, Offline-Radio, Designs und Deutsch; optionaler Heimserver für Playlists, Streaming, Fernbedienung und mehr.

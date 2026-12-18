@@ -1,0 +1,1 @@
+First public release: local player with folders, albums, sorting, equalizer, sleep timer, alarm, widget, offline radio, themes and German; optional home server for playlists, streaming, remote control and more.
