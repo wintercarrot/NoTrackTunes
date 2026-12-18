@@ -24,7 +24,8 @@ ENV_PREFIX = "NTT_"
 
 @dataclass(frozen=True)
 class Features:
-    """Optional subsystems. All off by default; core playback never depends on them."""
+    """Optional subsystems. Off by default (except local-only conveniences in LOCAL_DEFAULT_ON);
+    core playback never depends on them."""
 
     downloads: bool = False
     tagging: bool = False
@@ -34,6 +35,14 @@ class Features:
     multiroom: bool = False  # server-side player streaming to a local Snapcast server
     uploads: bool = False  # phones may add their own songs to the library (no internet involved)
     lyrics_online: bool = False  # fetch missing lyrics from lrclib.net (artist/title/album/length only)
+    covers_online: bool = False  # find missing album covers on MusicBrainz + Cover Art Archive (album/artist only)
+    podcasts: bool = False  # subscribe to podcast feeds (contacts the feed / episode hosts you add)
+    sonos: bool = False  # Sonos speakers on your network as playback targets (LAN only)
+    watch_folders: bool = True  # notice new/changed music without a manual rescan (local only, no network)
+
+
+# Features that never touch the network and are on by default.
+LOCAL_DEFAULT_ON = frozenset({"watch_folders"})
 
 
 @dataclass(frozen=True)
@@ -66,6 +75,8 @@ class Config:
     https_host: str = "0.0.0.0"
     snapcast_host: str = "127.0.0.1"
     snapcast_port: int = 4953
+    # Port of the small stream server Sonos speakers fetch songs from (signed links only; feature `sonos`).
+    sonos_port: int = 8413
     # Soulseek download provider through your own slskd (only used when downloads are on).
     slskd_url: str | None = None
     slskd_api_key: str | None = field(default=None, repr=False)
@@ -223,6 +234,8 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None) -> 
         kwargs["snapcast_host"] = str(sh)
     if sp := env.get(f"{ENV_PREFIX}SNAPCAST_PORT", data.get("snapcast_port")):
         kwargs["snapcast_port"] = int(sp)
+    if so := env.get(f"{ENV_PREFIX}SONOS_PORT", data.get("sonos_port")):
+        kwargs["sonos_port"] = int(so)
     sd = env.get(f"{ENV_PREFIX}SYNC_DIR", data.get("sync_dir"))
     if sd:
         kwargs["sync_dir"] = Path(sd).expanduser().resolve()

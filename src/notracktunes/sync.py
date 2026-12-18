@@ -164,6 +164,8 @@ class StateSync:
         self.devices: Y.Map = self.doc.get("devices", type=Y.Map)
         # "<provider>:<ref>" -> JSON {device, status, title, at}: stops two devices downloading the same thing.
         self.download_claims: Y.Map = self.doc.get("download_claims", type=Y.Map)
+        # "<track key>" -> JSON {"r": stars 0-5, "l": loved 0/1, "at": time}; newest edit wins.
+        self.ratings: Y.Map = self.doc.get("ratings", type=Y.Map)
 
         had_state = self._load_own_state()
         self._merge_remote_files()
@@ -371,6 +373,7 @@ class StateSync:
         for row in self.db.execute("SELECT id FROM playlists"):
             self.export_playlist(row["id"], id_to_key, key_to_id)
         self.export_queue(id_to_key, key_to_id)
+        self.export_ratings(None, id_to_key)
         with self._lock:
             totals = self._play_totals()
             with self.doc.transaction():
@@ -384,6 +387,27 @@ class StateSync:
                     new_mine = max(mine, row["plays"] - others)
                     if new_mine != mine:
                         self.plays[pk] = new_mine
+
+    def export_ratings(self, track_ids: list[int] | None = None, id_to_key=None) -> None:
+        if id_to_key is None:
+            id_to_key, _ = self._key_maps()
+        sql = "SELECT id, rating, loved, rated_at FROM tracks WHERE rated_at IS NOT NULL"
+        rows = self.db.execute(sql)
+        wanted = set(track_ids) if track_ids is not None else None
+        with self._lock, self.doc.transaction():
+            for r in rows:
+                if wanted is not None and r["id"] not in wanted:
+                    continue
+                key = id_to_key.get(r["id"])
+                if key is None:
+                    continue
+                cur = self.ratings.get(key)
+                try:
+                    cur_at = json.loads(cur).get("at", 0) if cur else 0
+                except (TypeError, ValueError, AttributeError):
+                    cur_at = 0
+                if r["rated_at"] > cur_at:
+                    self.ratings[key] = json.dumps({"r": r["rating"], "l": r["loved"], "at": r["rated_at"]})
 
     # ---- download claims (used by DownloadManager) ----
     def claim_download(self, provider: str, ref: str, title: str, status: str) -> None:
@@ -435,6 +459,7 @@ class StateSync:
         queue = self.queue.to_py()
         queue_keys = list(self.queue_tracks)
         plays = self._play_totals()
+        ratings = self.ratings.to_py()
         with self.db.transaction() as conn:
             for uid, pl in playlists.items():
                 row = conn.execute("SELECT id FROM playlists WHERE uuid = ?", (uid,)).fetchone()
@@ -477,6 +502,17 @@ class StateSync:
                 tid = key_to_id.get(key)
                 if tid is not None:
                     conn.execute("UPDATE tracks SET plays = ? WHERE id = ?", (total, tid))
+
+            for key, raw in ratings.items():
+                tid = key_to_id.get(key)
+                try:
+                    v = json.loads(raw)
+                    r, lv, at = int(v.get("r", 0)), int(bool(v.get("l"))), float(v.get("at", 0))
+                except (TypeError, ValueError, AttributeError):
+                    continue
+                if tid is not None and 0 <= r <= 5:
+                    conn.execute("UPDATE tracks SET rating = ?, loved = ?, rated_at = ? WHERE id = ? "
+                                 "AND (rated_at IS NULL OR rated_at < ?)", (r, lv, at, tid, at))
 
     # ---- background loop ----
     def start(self) -> None:

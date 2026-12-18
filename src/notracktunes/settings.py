@@ -32,6 +32,7 @@ FIELDS: dict[str, tuple[str, str]] = {
     "slskd_downloads_dir": ("path", f"{ENV_PREFIX}SLSKD_DOWNLOADS_DIR"),
     "snapcast_host": ("str", f"{ENV_PREFIX}SNAPCAST_HOST"),
     "snapcast_port": ("int", f"{ENV_PREFIX}SNAPCAST_PORT"),
+    "sonos_port": ("int", f"{ENV_PREFIX}SONOS_PORT"),
     "host": ("str", f"{ENV_PREFIX}HOST"),
     "port": ("int", f"{ENV_PREFIX}PORT"),
     "api_token": ("secret", f"{ENV_PREFIX}API_TOKEN"),

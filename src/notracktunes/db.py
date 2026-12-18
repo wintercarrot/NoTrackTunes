@@ -102,6 +102,28 @@ class Database:
         for row in self._conn.execute("SELECT id FROM playlists WHERE uuid IS NULL").fetchall():
             self._conn.execute("UPDATE playlists SET uuid = ? WHERE id = ?", (str(uuid.uuid4()), row["id"]))
         self._conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_playlists_uuid ON playlists(uuid)")
+        # Ratings (1-5 stars, 0 = none) and favourites; kept when a file is re-read (upsert keeps them).
+        for col, decl in (("rating", "INTEGER NOT NULL DEFAULT 0"), ("loved", "INTEGER NOT NULL DEFAULT 0"),
+                          ("rated_at", "REAL")):
+            if col not in cols:
+                self._conn.execute(f"ALTER TABLE tracks ADD COLUMN {col} {decl}")
+        # Remembered position for long tracks (audiobooks, mixes, podcasts in the library).
+        self._conn.execute("CREATE TABLE IF NOT EXISTS resume ("
+                           "track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE, "
+                           "position REAL NOT NULL, at REAL NOT NULL)")
+        # Podcasts (feature `podcasts`): subscriptions and episodes, outside the music library.
+        self._conn.execute("CREATE TABLE IF NOT EXISTS podcasts (id INTEGER PRIMARY KEY, url TEXT NOT NULL UNIQUE, "
+                           "title TEXT, author TEXT, image_url TEXT, description TEXT, auto_download INTEGER NOT NULL DEFAULT 0, "
+                           "last_checked REAL, error TEXT)")
+        self._conn.execute("CREATE TABLE IF NOT EXISTS episodes (id INTEGER PRIMARY KEY, "
+                           "podcast_id INTEGER NOT NULL REFERENCES podcasts(id) ON DELETE CASCADE, guid TEXT NOT NULL, "
+                           "title TEXT, published REAL, duration REAL, audio_url TEXT NOT NULL, mime TEXT, description TEXT, "
+                           "file TEXT, position REAL NOT NULL DEFAULT 0, played INTEGER NOT NULL DEFAULT 0, "
+                           "status TEXT, UNIQUE(podcast_id, guid))")
+        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_episodes_pub ON episodes(published)")
+        # Bulk edits: tag changes made together can be undone together; file renames are logged for undo.
+        self._conn.execute("CREATE TABLE IF NOT EXISTS renames (id INTEGER PRIMARY KEY, batch TEXT NOT NULL, "
+                           "old_path TEXT NOT NULL, new_path TEXT NOT NULL, at REAL NOT NULL, undone INTEGER NOT NULL DEFAULT 0)")
         self._conn.commit()
 
     def execute(self, sql: str, params: tuple | dict = ()) -> list[sqlite3.Row]:

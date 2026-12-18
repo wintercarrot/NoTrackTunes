@@ -11,6 +11,7 @@ Guarantees:
 from __future__ import annotations
 
 import json
+import uuid
 import re
 import threading
 import time
@@ -238,6 +239,8 @@ class TaggingService:
         self.client = client or MusicBrainzClient()
         with db.transaction() as conn:
             conn.executescript(SCHEMA)
+            if "batch" not in {r["name"] for r in conn.execute("PRAGMA table_info(tag_history)")}:
+                conn.execute("ALTER TABLE tag_history ADD COLUMN batch TEXT")
 
     def _path(self, track_id: int) -> Path:
         rows = self.db.execute("SELECT path FROM tracks WHERE id = ?", (track_id,))
@@ -283,7 +286,8 @@ class TaggingService:
             c["changes"] = {k: [tags.get(k), v] for k, v in c["tags"].items() if tags.get(k) != v}
         return {**cur, "query": {"title": title, "artist": artist, "album": album}, "candidates": cands}
 
-    def apply(self, track_id: int, values: dict[str, str | None], source: str = "musicbrainz") -> dict:
+    def apply(self, track_id: int, values: dict[str, str | None], source: str = "musicbrainz",
+              batch: str | None = None) -> dict:
         unknown = set(values) - set(WRITABLE_FIELDS)
         if unknown:
             raise TaggingError(f"Not writable: {sorted(unknown)}")
@@ -302,8 +306,8 @@ class TaggingService:
         # Record the old values BEFORE touching the file.
         with self.db.transaction() as conn:
             cur = conn.execute(
-                "INSERT INTO tag_history (track_id, source, old_values, new_values, applied_at) VALUES (?, ?, ?, ?, ?)",
-                (track_id, source, json.dumps({f: old[f] for f in changed}), json.dumps(changed), time.time()))
+                "INSERT INTO tag_history (track_id, source, old_values, new_values, applied_at, batch) VALUES (?, ?, ?, ?, ?, ?)",
+                (track_id, source, json.dumps({f: old[f] for f in changed}), json.dumps(changed), time.time(), batch))
             hid = cur.lastrowid
         try:
             for f, v in changed.items():
@@ -314,6 +318,46 @@ class TaggingService:
             raise TaggingError(f"Could not write tags: {e}") from e
         index_file(self.db, path)
         return {"changed": changed, "history_id": hid}
+
+    def apply_bulk(self, track_ids: list[int], values: dict[str, str | None]) -> dict:
+        """Same values for many songs (e.g. fix the artist of a whole album). Undo with revert_batch()."""
+        if not track_ids:
+            raise TaggingError("No songs selected")
+        if len(track_ids) > 5000:
+            raise TaggingError("Too many songs at once (max 5000)")
+        unknown = set(values) - set(WRITABLE_FIELDS)
+        if unknown or not values:
+            raise TaggingError(f"Not writable: {sorted(unknown)}" if unknown else "No fields selected")
+        batch = uuid.uuid4().hex
+        changed, errors = 0, []
+        for tid in dict.fromkeys(track_ids):
+            try:
+                if self.apply(tid, values, source="bulk", batch=batch)["changed"]:
+                    changed += 1
+            except (TaggingError, LookupError) as e:
+                errors.append({"track_id": tid, "error": str(e)})
+        return {"batch": batch if changed else None, "changed": changed, "errors": errors[:50],
+                "failed": len(errors)}
+
+    def revert_batch(self, batch: str, force: bool = False) -> dict:
+        rows = self.db.execute("SELECT id FROM tag_history WHERE batch = ? AND reverted_at IS NULL ORDER BY id DESC", (batch,))
+        if not rows:
+            raise LookupError("Nothing to undo")
+        done, errors = 0, []
+        for r in rows:
+            try:
+                self.revert(r["id"], force=force)
+                done += 1
+            except (TaggingError, LookupError) as e:
+                errors.append(str(e))
+        return {"reverted": done, "errors": errors[:20]}
+
+    def batches(self, limit: int = 50) -> list[dict]:
+        rows = self.db.execute(
+            "SELECT batch, COUNT(*) AS songs, MIN(applied_at) AS at, MAX(new_values) AS sample, "
+            "SUM(reverted_at IS NOT NULL) AS reverted FROM tag_history WHERE batch IS NOT NULL "
+            "GROUP BY batch ORDER BY at DESC LIMIT ?", (limit,))
+        return [{**dict(r), "sample": json.loads(r["sample"])} for r in rows]
 
     def history(self, track_id: int | None = None, limit: int = 200) -> list[dict]:
         sql = ("SELECT h.*, t.title AS track_title, t.artist AS track_artist FROM tag_history h "

@@ -86,6 +86,10 @@ class ArtworkCache:
         self._max = max_items
         self._lock = threading.Lock()
 
+    def clear(self) -> None:
+        with self._lock:
+            self._items.clear()
+
     def get(self, path: Path) -> tuple[bytes, str] | None:
         try:
             key = (str(path), path.stat().st_mtime_ns)
@@ -105,3 +109,15 @@ class ArtworkCache:
             while len(self._items) > self._max:
                 self._items.popitem(last=False)
         return result
+
+
+_shared = ArtworkCache(max_items=500)
+
+
+def get(path: Path) -> tuple[bytes, str] | None:
+    """Cover for a track, from the shared cache (used by the API, insights and the cover finder)."""
+    return _shared.get(path)
+
+
+def clear() -> None:
+    _shared.clear()

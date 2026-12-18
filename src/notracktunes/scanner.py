@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import mutagen
@@ -37,6 +37,7 @@ class ScanResult:
     removed: int = 0
     unchanged: int = 0
     errors: int = 0
+    error_files: list = field(default_factory=list)
 
 
 def _clean_str(value) -> str | None:
@@ -199,6 +200,8 @@ def scan_library(db: Database, roots: tuple[Path, ...]) -> ScanResult:
             except Exception as e:  # untrusted input: never let one file break the scan
                 log.warning("Skipping unreadable file %s: %s", path, e)
                 result.errors += 1
+                if len(result.error_files) < 200:
+                    result.error_files.append({"path": key, "error": str(e)[:200]})
                 continue
             _upsert(db, key, st, meta)
             if key in known:
@@ -206,6 +209,10 @@ def scan_library(db: Database, roots: tuple[Path, ...]) -> ScanResult:
             else:
                 result.added += 1
 
+    # Remember unreadable files for "library health" (only the ones still unreadable after this scan).
+    import json
+    db.execute("INSERT INTO kv (key, value) VALUES ('scan_errors', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+               (json.dumps(result.error_files),))
     removed = [p for p in known if p not in seen and not any(p.startswith(m) for m in missing_roots)]
     with db.transaction() as conn:
         conn.executemany("DELETE FROM tracks WHERE path = ?", [(p,) for p in removed])

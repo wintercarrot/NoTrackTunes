@@ -69,7 +69,8 @@ def test_missing_root_keeps_tracks(tmp_path, lib):
 def test_defaults_are_private(tmp_path):
     cfg = load_config(tmp_path / "none.toml", env={})
     assert cfg.host == "127.0.0.1"
-    assert not any(vars(cfg.features).values())
+    from notracktunes.config import LOCAL_DEFAULT_ON
+    assert not any(v for k, v in vars(cfg.features).items() if k not in LOCAL_DEFAULT_ON)
 
 
 def test_remote_bind_requires_token(tmp_path):

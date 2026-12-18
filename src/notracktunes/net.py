@@ -82,3 +82,82 @@ def request_json(url: str, *, service: str, method: str = "GET", body: dict | li
         return json.loads(raw)
     except json.JSONDecodeError as e:
         raise NetError(f"Invalid response from {service}") from e
+
+
+def _public_host(host: str | None) -> bool:
+    """True if every address of host is a public internet address (no LAN / loopback: no SSRF)."""
+    import ipaddress
+    import socket
+    if not host:
+        return False
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError:
+        return False
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0].split("%")[0])
+        if not ip.is_global:
+            return False
+    return True
+
+
+class _SafeRedirects(urllib.request.HTTPRedirectHandler):
+    def __init__(self, allow_http: bool):
+        self.allow_http = allow_http
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        p = urllib.parse.urlparse(newurl)
+        if p.scheme not in (("https", "http") if self.allow_http else ("https",)) or not _public_host(p.hostname):
+            raise urllib.error.HTTPError(newurl, code, "Redirect to a disallowed address", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def open_url(url: str, *, service: str, allow_http: bool = False, timeout: float = 20,
+             headers: dict[str, str] | None = None):
+    """Open a public internet URL (https; http only if allow_http). Redirects are checked too."""
+    p = urllib.parse.urlparse(url)
+    if p.scheme not in (("https", "http") if allow_http else ("https",)):
+        raise NetError(f"Refusing non-HTTPS request to {service}")
+    if not _public_host(p.hostname):
+        raise NetError(f"{service}: refusing to contact a local or unknown address")
+    opener = urllib.request.build_opener(_SafeRedirects(allow_http))
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})})
+    try:
+        return opener.open(req, timeout=timeout)
+    except urllib.error.HTTPError as e:
+        raise NetError(f"{service} request failed (HTTP {e.code})", e.code) from e
+    except (urllib.error.URLError, OSError) as e:
+        raise NetError(f"Couldn't reach {service}. Check your internet connection.") from e
+
+
+def fetch_bytes(url: str, *, service: str, max_bytes: int = MAX_BYTES, allow_http: bool = False,
+                timeout: float = 20) -> tuple[bytes, str]:
+    """GET a (small) resource; returns (body, content type). Size-capped."""
+    with open_url(url, service=service, allow_http=allow_http, timeout=timeout) as resp:
+        data = resp.read(max_bytes + 1)
+        ctype = resp.headers.get("Content-Type", "")
+    if len(data) > max_bytes:
+        raise NetError(f"{service} response too large")
+    return data, ctype
+
+
+def download_file(url: str, dest, *, service: str, max_bytes: int, allow_http: bool = False,
+                  timeout: float = 30, stop=None) -> int:
+    """Stream a URL into dest (a Path); deletes the partial file on failure. Returns bytes written."""
+    n = 0
+    try:
+        with open_url(url, service=service, allow_http=allow_http, timeout=timeout) as resp, open(dest, "wb") as f:
+            while chunk := resp.read(256 * 1024):
+                n += len(chunk)
+                if n > max_bytes:
+                    raise NetError(f"{service}: file too large")
+                if stop is not None and stop.is_set():
+                    raise NetError("Cancelled")
+                f.write(chunk)
+    except BaseException:
+        try:
+            dest.unlink()
+        except OSError:
+            pass
+        raise
+    return n

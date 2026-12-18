@@ -96,6 +96,14 @@ class Hub:
         return [{"id": pid, "name": p["name"], "kind": p["kind"], "state": p["state"]}
                 for pid, p in self.players.items()]
 
+    def library_changed(self) -> None:
+        """Tell every open app/browser that the library changed on disk (they reload their lists)."""
+        msg = json.dumps({"type": "library"})
+        with self._lock:
+            outboxes = list(self.clients.values())
+        for box in outboxes:
+            box.put(msg)
+
     def broadcast(self) -> None:
         with self._lock:
             msg = json.dumps({"type": "players", "players": self.snapshot()})
@@ -106,6 +114,11 @@ class Hub:
     def add_local_player(self, player) -> None:
         self._local[player.id] = player
         self.players[player.id] = {"name": player.name, "kind": player.kind, "state": player.state(), "outbox": None}
+
+    def remove_local_player(self, pid: str) -> None:
+        self._local.pop(pid, None)
+        self.players.pop(pid, None)
+        self.broadcast()
 
     def local_state_changed(self, player) -> None:
         if player.id in self.players:
@@ -275,7 +288,8 @@ class SnapcastPlayer:
                          name="snapcast", daemon=True).start()
 
     def _run(self, track: dict, start: float, stop: threading.Event) -> None:
-        ffmpeg = shutil.which("ffmpeg")
+        from .providers.ytdlp import ffmpeg_path
+        ffmpeg = ffmpeg_path()
         if not ffmpeg:
             self._fail("ffmpeg is required for multi-room playback")
             return

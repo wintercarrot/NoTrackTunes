@@ -10,6 +10,7 @@ Security posture:
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 import json
@@ -34,7 +35,6 @@ from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import __version__
-from .artwork import ArtworkCache
 from .config import Config
 from .db import Database
 from .scanner import scan_library
@@ -42,7 +42,7 @@ from .smart import Rules, SmartIn, evaluate
 
 SESSION_COOKIE = "ntt_session"
 TRACK_COLUMNS = ("id, title, artist, album, albumartist, genre, year, track_no, disc_no, duration, format, plays, "
-                 "rg_track_gain, rg_album_gain, rg_track_peak, rg_album_peak")
+                 "rg_track_gain, rg_album_gain, rg_track_peak, rg_album_peak, rating, loved")
 SEARCH_FIELDS = ("title", "artist", "album", "albumartist", "genre")
 MIME = {
     "mp3": "audio/mpeg", "flac": "audio/flac", "ogg": "audio/ogg", "oga": "audio/ogg",
@@ -203,6 +203,54 @@ class PairIn(BaseModel):
     https_port: int = Field(8412, ge=1, le=65535)
 
 
+class RatingIn(BaseModel):
+    rating: int | None = Field(None, ge=0, le=5)
+    loved: bool | None = None
+
+
+class RatingsIn(BaseModel):
+    track_ids: list[int] = Field(..., min_length=1, max_length=5000)
+    rating: int | None = Field(None, ge=0, le=5)
+    loved: bool | None = None
+
+
+class ResumeIn(BaseModel):
+    position: float = Field(..., ge=0, le=100 * 3600)
+
+
+class BulkTagIn(BaseModel):
+    track_ids: list[int] = Field(..., min_length=1, max_length=5000)
+    values: dict[str, str | None]
+
+
+class RenameIn(BaseModel):
+    track_ids: list[int] = Field(..., min_length=1, max_length=10000)
+    pattern: str = Field(..., min_length=1, max_length=300)
+
+
+class SpellingIn(BaseModel):
+    names: list[str] = Field(..., min_length=1, max_length=20)
+    use: str = Field(..., min_length=1, max_length=300)
+
+
+class CoversIn(BaseModel):
+    albums: list[dict] | None = None
+
+
+class PodcastIn(BaseModel):
+    url: str | None = Field(None, max_length=2000)
+    opml: str | None = Field(None, max_length=5_000_000)
+
+
+class PodcastAutoIn(BaseModel):
+    auto_download: bool
+
+
+class EpisodePosIn(BaseModel):
+    position: float = Field(0, ge=0, le=100 * 3600)
+    played: bool | None = None
+
+
 def create_app(config: Config, db: Database | None = None, providers: dict | None = None,
                mb_client=None, lb_client=None, syncthing=None,
                settings_path: Path | None = None, request_restart=None) -> FastAPI:
@@ -281,6 +329,7 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
 
     @asynccontextmanager
     async def lifespan(_app):
+        _app.state.start_background()
         if sync:
             sync.start()
         if downloads:
@@ -288,8 +337,12 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
         if scrobbler:
             scrobbler.start()
         yield
-        for player in hub._local.values():  # stop multi-room output with the engine
-            player.handle({"action": "pause"})
+        _app.state.stop_background()
+        for player in list(hub._local.values()):  # stop multi-room / Sonos output with the engine
+            try:
+                player.handle({"action": "pause"})
+            except Exception:
+                pass
         if sync:
             sync.stop()
         if scrobbler:
@@ -516,7 +569,7 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
             raise HTTPException(404, "Track not available")
         return path
 
-    artwork = ArtworkCache()
+    from . import artwork
 
     @app.get("/api/tracks/{track_id}/stream", dependencies=auth)
     def stream(track_id: int):
@@ -1329,5 +1382,287 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
 
     # ---- web UI -------------------------------------------------------------
     web_dir = Path(str(files("notracktunes") / "web"))
+
+    # ---- ratings & favourites ----------------------------------------------
+    def _rate(ids: list[int], rating: int | None, loved: bool | None) -> int:
+        sets, params = ["rated_at = ?"], [time.time()]
+        if rating is not None:
+            sets.append("rating = ?"); params.append(rating)
+        if loved is not None:
+            sets.append("loved = ?"); params.append(int(loved))
+        if len(sets) == 1:
+            raise HTTPException(422, "Nothing to change")
+        with state_guard():
+            with db.transaction() as conn:
+                n = conn.executemany(f"UPDATE tracks SET {', '.join(sets)} WHERE id = ?",
+                                     [(*params, i) for i in ids]).rowcount
+            if sync:
+                sync.export_ratings(ids)
+                sync.local_changed()
+            else:
+                after_change("ratings")
+        return n
+
+    @app.put("/api/tracks/{track_id}/rating", dependencies=auth)
+    def rate_track(track_id: int, body: RatingIn):
+        if not _rate([track_id], body.rating, body.loved):
+            raise HTTPException(404, "Track not found")
+        return dict(db.execute("SELECT id, rating, loved FROM tracks WHERE id = ?", (track_id,))[0])
+
+    @app.post("/api/ratings", dependencies=auth)
+    def rate_tracks(body: RatingsIn):
+        return {"changed": _rate(body.track_ids, body.rating, body.loved)}
+
+    @app.get("/api/favourites", dependencies=auth)
+    def favourites(limit: int = 2000):
+        return [dict(r) for r in db.execute(
+            f"SELECT {TRACK_COLUMNS} FROM tracks WHERE loved = 1 ORDER BY rated_at DESC LIMIT ?", (max(1, min(limit, 5000)),))]
+
+    # ---- offline radio ------------------------------------------------------
+    @app.get("/api/radio", dependencies=auth)
+    def radio(track_id: int | None = None, artist: str | None = None, genre: str | None = None,
+              limit: int = 50, exclude: str | None = None):
+        from .radio import mix
+        ex = [int(x) for x in (exclude or "").split(",") if x.strip().isdigit()][:2000]
+        return mix(db, track_id=track_id, artist=artist, genre=genre, limit=max(1, min(limit, 200)), exclude=ex)
+
+    # ---- resume position (audiobooks, long mixes) and chapters ---------------
+    @app.get("/api/tracks/{track_id}/resume", dependencies=auth)
+    def get_resume(track_id: int):
+        rows = db.execute("SELECT position, at FROM resume WHERE track_id = ?", (track_id,))
+        return dict(rows[0]) if rows else {"position": 0, "at": None}
+
+    @app.put("/api/tracks/{track_id}/resume", dependencies=auth)
+    def set_resume(track_id: int, body: ResumeIn):
+        rows = db.execute("SELECT duration FROM tracks WHERE id = ?", (track_id,))
+        if not rows:
+            raise HTTPException(404, "Track not found")
+        dur = rows[0]["duration"] or 0
+        if body.position < 15 or (dur and body.position > dur - 20):
+            db.execute("DELETE FROM resume WHERE track_id = ?", (track_id,))  # finished or barely started
+        else:
+            db.execute("INSERT INTO resume (track_id, position, at) VALUES (?, ?, ?) ON CONFLICT(track_id) "
+                       "DO UPDATE SET position = excluded.position, at = excluded.at", (track_id, body.position, time.time()))
+        return {"ok": True}
+
+    @app.get("/api/resume", dependencies=auth)
+    def list_resume():
+        return [dict(r) for r in db.execute(
+            f"SELECT {', '.join('t.' + c.strip() for c in TRACK_COLUMNS.split(','))}, r.position, r.at AS resumed_at "
+            "FROM resume r JOIN tracks t ON t.id = r.track_id ORDER BY r.at DESC LIMIT 50")]
+
+    @app.get("/api/tracks/{track_id}/chapters", dependencies=auth)
+    def chapters(track_id: int):
+        from .chapters import read_chapters
+        return read_chapters(_track_path(track_id))
+
+    # ---- library health: unreadable files, spelling fixes, covers, renames --
+    @app.get("/api/library/broken", dependencies=auth)
+    def broken_files():
+        rows = db.execute("SELECT value FROM kv WHERE key = 'scan_errors'")
+        return json.loads(rows[0]["value"]) if rows else []
+
+    from .bulk import BulkError, Renamer
+    renamer = Renamer(db, roots)
+
+    def _bulk(fn, *a):
+        try:
+            return fn(*a)
+        except BulkError as e:
+            raise HTTPException(422, str(e))
+        except LookupError as e:
+            raise HTTPException(404, str(e))
+
+    @app.post("/api/library/rename/preview", dependencies=auth)
+    def rename_preview(body: RenameIn):
+        plan = _bulk(renamer.plan, body.track_ids, body.pattern)
+        return {"items": plan[:500], "total": len(plan), "ok": sum(1 for i in plan if i["status"] == "ok")}
+
+    @app.post("/api/library/rename", dependencies=auth)
+    def rename_apply(body: RenameIn):
+        with state_guard():
+            r = _bulk(renamer.apply, body.track_ids, body.pattern)
+        if sync:
+            sync.materialize()
+        return r
+
+    @app.get("/api/library/renames", dependencies=auth)
+    def rename_batches():
+        return renamer.batches()
+
+    @app.post("/api/library/renames/{batch}/undo", dependencies=auth)
+    def rename_undo(batch: str):
+        with state_guard():
+            return _bulk(renamer.undo, batch)
+
+    if tagging is not None:
+        @app.post("/api/tagging/bulk", dependencies=auth)
+        def tag_bulk(body: BulkTagIn):
+            return _tag_call(tagging.apply_bulk, body.track_ids, body.values)
+
+        @app.get("/api/tagging/batches", dependencies=auth)
+        def tag_batches():
+            return tagging.batches()
+
+        @app.post("/api/tagging/batches/{batch}/revert", dependencies=auth)
+        def tag_batch_revert(batch: str, body: RevertIn):
+            return _tag_call(tagging.revert_batch, batch, body.force)
+
+        @app.post("/api/library/fix/spelling", dependencies=auth)
+        def fix_spelling(body: SpellingIn):
+            """One spelling for an artist: rewrites artist (and album artist) on the songs using the others."""
+            names = [n for n in body.names if n != body.use]
+            if not names:
+                return {"changed": 0}
+            q = ",".join("?" * len(names))
+            res = {"changed": 0, "batches": [], "failed": 0}
+            for field, col in (("artist", "artist"), ("albumartist", "albumartist")):
+                ids = [r["id"] for r in db.execute(f"SELECT id FROM tracks WHERE {col} IN ({q})", tuple(names))]
+                if ids:
+                    r = _tag_call(tagging.apply_bulk, ids, {field: body.use})
+                    res["changed"] += r["changed"]; res["failed"] += r["failed"]
+                    if r["batch"]:
+                        res["batches"].append(r["batch"])
+            return res
+
+    if config.features.covers_online:
+        from .bulk import CoverFinder
+        from .tagging import MusicBrainzClient
+        covers = CoverFinder(db, tagging.client if tagging is not None else (mb_client or MusicBrainzClient()))
+
+        @app.get("/api/library/covers", dependencies=auth)
+        def covers_status():
+            return {**covers.status, "missing": len(covers.missing())}
+
+        @app.post("/api/library/covers/find", dependencies=auth)
+        def covers_find(body: CoversIn):
+            return covers.start(body.albums)
+
+    # ---- podcasts (feature `podcasts`) ---------------------------------------
+    podcasts = None
+    if config.features.podcasts:
+        from .podcasts import PodcastError, Podcasts
+        podcasts = Podcasts(db, config.data_dir)
+
+        def _pc(fn, *a):
+            try:
+                return fn(*a)
+            except PodcastError as e:
+                raise HTTPException(422, str(e))
+            except LookupError as e:
+                raise HTTPException(404, str(e))
+
+        @app.get("/api/podcasts", dependencies=auth)
+        def podcast_list():
+            return podcasts.list()
+
+        @app.post("/api/podcasts", dependencies=auth)
+        def podcast_add(body: PodcastIn):
+            if body.opml:
+                return _pc(podcasts.import_opml, body.opml.encode("utf-8", "replace"))
+            if not body.url:
+                raise HTTPException(422, "Paste the podcast's feed (RSS) link")
+            return _pc(podcasts.subscribe, body.url)
+
+        @app.delete("/api/podcasts/{pid}", dependencies=auth)
+        def podcast_remove(pid: int):
+            podcasts.unsubscribe(pid)
+            return {"ok": True}
+
+        @app.post("/api/podcasts/{pid}/refresh", dependencies=auth)
+        def podcast_refresh(pid: int):
+            return _pc(podcasts.refresh, pid)
+
+        @app.put("/api/podcasts/{pid}/auto", dependencies=auth)
+        def podcast_auto(pid: int, body: PodcastAutoIn):
+            podcasts.set_auto(pid, body.auto_download)
+            return {"ok": True}
+
+        @app.get("/api/podcasts/episodes", dependencies=auth)
+        def podcast_episodes(podcast_id: int | None = None, only: str | None = None, limit: int = 100, offset: int = 0):
+            return podcasts.episodes(podcast_id, limit, offset, only)
+
+        @app.post("/api/podcasts/episodes/{eid}/download", dependencies=auth)
+        def episode_download(eid: int):
+            return _pc(podcasts.download, eid)
+
+        @app.delete("/api/podcasts/episodes/{eid}/file", dependencies=auth)
+        def episode_delete(eid: int):
+            _pc(podcasts.delete_file, eid)
+            return {"ok": True}
+
+        @app.put("/api/podcasts/episodes/{eid}/position", dependencies=auth)
+        def episode_position(eid: int, body: EpisodePosIn):
+            _pc(podcasts.set_position, eid, body.position, body.played)
+            return {"ok": True}
+
+        @app.get("/api/podcasts/episodes/{eid}/stream", dependencies=auth)
+        def episode_stream(eid: int):
+            path = _pc(podcasts.file, eid)
+            if path is None:
+                raise HTTPException(404, "Episode not downloaded yet")
+            return FileResponse(path, media_type=MIME.get(path.suffix.lower().lstrip("."), "application/octet-stream"),
+                                headers={"Cache-Control": "private, max-age=3600"})
+
+    # ---- Sonos (feature `sonos`) ---------------------------------------------
+    sonos = None
+    if config.features.sonos:
+        from .sonos import SonosError, SonosManager, StreamServer
+        secret_row = db.execute("SELECT value FROM kv WHERE key = 'sonos_secret'")
+        if secret_row:
+            secret = bytes.fromhex(secret_row[0]["value"])
+        else:
+            import secrets as _secrets
+            secret = _secrets.token_bytes(32)
+            db.execute("INSERT INTO kv (key, value) VALUES ('sonos_secret', ?)", (secret.hex(),))
+        sonos_stream = StreamServer(_track_path, port=config.sonos_port, secret=secret)
+        sonos = SonosManager(hub, get_queue=lambda: _get_queue()["tracks"], track_path=_track_path,
+                             stream=sonos_stream, on_finished=lambda t: record_play(PlayIn(track_id=t["id"])))
+
+        @app.get("/api/sonos", dependencies=auth)
+        def sonos_status():
+            return {"speakers": [{"id": p.id, "name": p.name, "ip": p.ip, "error": p.error} for p in sonos.players.values()],
+                    "error": sonos.last_error, "last_scan": sonos.last_scan, "stream_port": config.sonos_port}
+
+        @app.post("/api/sonos/scan", dependencies=auth)
+        async def sonos_scan():
+            return {"speakers": await asyncio.to_thread(sonos.scan), "error": sonos.last_error}
+
+    # ---- watch folders ---------------------------------------------------------
+    watcher = None
+    if config.features.watch_folders and roots:
+        from .watch import Watcher
+
+        def _on_disk_change():
+            if _rescan() is not None:
+                hub.library_changed()
+        watcher = Watcher(roots, _on_disk_change)
+
+    background = [x for x in (podcasts, watcher) if x is not None]
+    app.state.background = background
+    app.state.podcasts = podcasts
+    app.state.sonos = sonos
+
+    def _start_background():
+        for x in background:
+            x.start()
+        if sonos is not None:
+            try:
+                sonos_stream.start()
+                sonos.start()
+            except SonosError as e:
+                sonos.last_error = str(e)
+
+    def _stop_background():
+        for x in background:
+            x.stop()
+        if sonos is not None:
+            sonos.stop()
+            sonos_stream.stop()
+
+    app.state.start_background = _start_background
+    # the web UI last: it catches every path not handled above
     app.mount("/", StaticFiles(directory=web_dir, html=True), name="web")
+    app.state.stop_background = _stop_background
+
     return app

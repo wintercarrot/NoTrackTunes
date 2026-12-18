@@ -23,6 +23,8 @@ FIELDS = {
     "year": ("t.year", "number"),
     "duration": ("t.duration", "number"),       # seconds
     "plays": ("t.plays", "number"),
+    "rating": ("t.rating", "number"),           # stars 0-5 (0 = not rated)
+    "loved": ("t.loved", "number"),             # 1 = favourite
     "added_days": ("t.added", "age"),           # added within / more than N days ago
     "played_days": ("(SELECT MAX(h.at) FROM play_history h WHERE h.track_id = t.id)", "age"),  # last played
 }
@@ -39,6 +41,7 @@ SORTS = {
     "recently_played": "(SELECT MAX(h.at) FROM play_history h WHERE h.track_id = t.id) DESC",
     "artist": "COALESCE(t.albumartist, t.artist) COLLATE NOCASE, t.album COLLATE NOCASE, t.disc_no, t.track_no",
     "title": "t.title COLLATE NOCASE",
+    "rating": "t.rating DESC, t.loved DESC, t.plays DESC",
     "year": "t.year DESC, t.album, t.track_no",
 }
 
