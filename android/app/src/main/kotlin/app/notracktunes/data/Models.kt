@@ -17,6 +17,10 @@ data class Track(
     val duration: Double? = null,
     val format: String? = null,
     val plays: Int = 0,
+    /** 0 = not rated, 1-5 stars. */
+    val rating: Int = 0,
+    /** 1 = favourite (❤). */
+    val loved: Int = 0,
     /** Set for music stored on this phone (offline mode); never sent to a server. */
     @kotlinx.serialization.Transient val localUri: String? = null,
     /** Folder of a phone file (absolute path), for the Folders view. */
@@ -27,7 +31,14 @@ data class Track(
 data class Folder(val path: String, val name: String, val root: String = "", val tracks: Int = 0)
 
 /** Id used inside the player: "42" for a server track, "local:42" for a file on this phone. */
-val Track.mediaId: String get() = if (localUri != null) "local:$id" else id.toString()
+/** "42" server song, "local:42" phone file, "ep:42" podcast episode (stored as a negative id). */
+val Track.mediaId: String get() = if (localUri != null) "local:$id" else if (id < 0) "ep:${-id}" else id.toString()
+
+@Serializable
+data class Radio(val title: String = "Radio", val tracks: List<Track> = emptyList())
+
+@Serializable
+data class Resume(val position: Double = 0.0)
 
 @Serializable
 data class Position(

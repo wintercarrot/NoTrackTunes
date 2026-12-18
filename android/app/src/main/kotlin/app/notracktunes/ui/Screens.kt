@@ -195,7 +195,23 @@ fun MainScreen(vm: MainViewModel, player: PlayerConnection, settings: ServerSett
     LaunchedEffect(vm.message) { vm.message?.let { android.widget.Toast.makeText(ctx, it, android.widget.Toast.LENGTH_SHORT).show(); vm.message = null } }
     val progress by vm.downloads.progress.collectAsState()
 
-    vm.tool?.let { t -> ToolScreen(vm, t) { vm.tool = null }; return }
+    // Radio: keep adding similar songs near the end of the queue.
+    LaunchedEffect(player.index, player.count, vm.radioOn) { vm.extendRadio(player) }
+    // The server's folders changed (watch folders): reload the lists.
+    DisposableEffect(Unit) {
+        val live = (ctx.applicationContext as app.notracktunes.NttApp).live
+        live.onLibraryChanged = { vm.refreshAll() }
+        onDispose { live.onLibraryChanged = null }
+    }
+    // Phone music folders: notice new/removed files by themselves (like the server's watch folders).
+    DisposableEffect(Unit) {
+        val obs = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) = vm.phoneMusicChanged()
+        }
+        runCatching { ctx.contentResolver.registerContentObserver(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true, obs) }
+        onDispose { ctx.contentResolver.unregisterContentObserver(obs) }
+    }
+    vm.tool?.let { t -> ToolScreen(vm, t, player) { vm.tool = null }; return }
     if (fullPlayer) {
         BackHandler { fullPlayer = false }
         PlayerScreen(player, vm) { fullPlayer = false }
@@ -334,6 +350,7 @@ fun PlayerScreen(player: PlayerConnection, vm: MainViewModel, onClose: () -> Uni
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             IconButton(onClick = onClose) { Icon(Icons.Filled.KeyboardArrowDown, "Close") }
             Row {
+                SleepButton()
                 if (!vm.localOnly) TextButton(onClick = { lyricsToggle.value = !lyricsToggle.value }) { Text(if (lyricsToggle.value) "Cover" else "Lyrics") }
                 if (!vm.localOnly) TextButton(onClick = { showDevices = true }) { Icon(Icons.Filled.Devices, null); Spacer(Modifier.width(6.dp)); Text("Devices") }
             }
@@ -347,7 +364,20 @@ fun PlayerScreen(player: PlayerConnection, vm: MainViewModel, onClose: () -> Uni
             Cover(player.artworkUri, Modifier.size(280.dp), player.artworkData)
         }
         Spacer(Modifier.height(if (showLyrics) 12.dp else 32.dp))
-        Text(player.title ?: "Nothing playing", style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(player.title ?: "Nothing playing", Modifier.weight(1f, fill = false), style = MaterialTheme.typography.headlineSmall,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            val cur = vm.known(trackId)
+            if (trackId != null && trackId > 0 && !vm.localOnly && vm.serverOnline != false) {
+                var rating by remember { mutableStateOf(false) }
+                if (rating) RatingDialog(player.title ?: "Song", cur?.rating ?: 0, { rating = false }) { r -> vm.rate(cur ?: app.notracktunes.data.Track(trackId), rating = r) }
+                IconButton(onClick = { vm.rate(cur ?: app.notracktunes.data.Track(trackId), loved = cur?.loved != 1) }) {
+                    Text(if (cur?.loved == 1) "❤" else "♡", style = MaterialTheme.typography.titleLarge,
+                        color = if (cur?.loved == 1) androidx.compose.ui.graphics.Color(0xFFE0245E) else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                TextButton(onClick = { rating = true }) { Text(if ((cur?.rating ?: 0) > 0) "★".repeat(cur!!.rating) else "☆ Rate") }
+            }
+        }
         Text(listOfNotNull(player.artist, player.album).joinToString(" — "), color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.height(24.dp))
@@ -612,6 +642,92 @@ private fun StayReachable() {
     }
 }
 
+/** 🌙 in the player: stop after X minutes or at the end of the song. */
+@Composable
+fun SleepButton() {
+    val st by app.notracktunes.playback.SleepTimer.state.collectAsState()
+    var open by remember { mutableStateOf(false) }
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(st) { while (st.endsAt != null) { now = System.currentTimeMillis(); delay(10_000) } }
+    Box {
+        TextButton(onClick = { open = true }) {
+            Text(when { st.endOfSong -> "🌙 song"; st.endsAt != null -> "🌙 ${((st.endsAt!! - now) / 60_000 + 1)}′"; else -> "🌙" })
+        }
+        androidx.compose.material3.DropdownMenu(open, { open = false }) {
+            listOf(15, 30, 45, 60, 90).forEach { m ->
+                androidx.compose.material3.DropdownMenuItem({ Text("Stop in $m minutes") }, { open = false; app.notracktunes.playback.SleepTimer.start(m) })
+            }
+            androidx.compose.material3.DropdownMenuItem({ Text("Stop at the end of this song") }, { open = false; app.notracktunes.playback.SleepTimer.endOfSong() })
+            if (st.active) androidx.compose.material3.DropdownMenuItem({ Text("Turn off the sleep timer") }, { open = false; app.notracktunes.playback.SleepTimer.cancel() })
+        }
+    }
+}
+
+@Composable
+private fun SleepAlarm(vm: MainViewModel) {
+    val context = LocalContext.current
+    val A = app.notracktunes.playback.Alarm
+    var cfg by remember { mutableStateOf(A.load(context)) }
+    var pickTime by remember { mutableStateOf(false) }
+    var pickSource by remember { mutableStateOf(false) }
+    fun save(c: app.notracktunes.playback.Alarm.Config) { cfg = c; A.save(context, c) }
+    Text("Sleep timer: 🌙 in the big player.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Row(Modifier.fillMaxWidth().clickable { save(cfg.copy(on = !cfg.on)) }, verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Wake up to music")
+            Text(if (cfg.on) "%02d:%02d · %s · %s".format(cfg.hour, cfg.minute, cfg.sourceName, if (cfg.daily) "every day" else "once")
+                 else "Off", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        androidx.compose.material3.Switch(cfg.on, { save(cfg.copy(on = it)) })
+    }
+    if (cfg.on && !A.canSchedule(context)) {
+        Text("Allow “Alarms & reminders” for NoTrackTunes so the alarm can ring.", color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodySmall)
+        OutlinedButton(onClick = {
+            context.startActivity(android.content.Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                android.net.Uri.parse("package:" + context.packageName)))
+        }) { Text("Open settings") }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = { pickTime = true }) { Text("⏰ %02d:%02d".format(cfg.hour, cfg.minute)) }
+        OutlinedButton(onClick = { pickSource = true }, Modifier.weight(1f)) { Text(cfg.sourceName, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        androidx.compose.material3.Checkbox(cfg.daily, { save(cfg.copy(daily = it)) }); Text("Every day")
+    }
+    Text("Starts quietly and gets louder over a minute. Plays from the server, or your downloaded songs / the phone's music if the server can't be reached.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (pickTime) {
+        val state = androidx.compose.material3.rememberTimePickerState(cfg.hour, cfg.minute, true)
+        androidx.compose.material3.AlertDialog(onDismissRequest = { pickTime = false },
+            confirmButton = { TextButton(onClick = { pickTime = false; save(cfg.copy(hour = state.hour, minute = state.minute, on = true)) }) { Text("Set") } },
+            dismissButton = { TextButton(onClick = { pickTime = false }) { Text("Cancel") } },
+            text = { androidx.compose.material3.TimePicker(state) })
+    }
+    if (pickSource) {
+        val options = buildList {
+            add("shuffle" to "Shuffle all")
+            if (!vm.localOnly) {
+                add("favourites" to "❤ Favourites")
+                vm.playlists.forEach { add("playlist:${it.id}" to it.name) }
+                vm.smartLists.forEach { add("smart:${it.id}" to "✨ ${it.name}") }
+            }
+        }
+        androidx.compose.material3.AlertDialog(onDismissRequest = { pickSource = false },
+            confirmButton = { TextButton(onClick = { pickSource = false }) { Text("Close") } },
+            title = { Text("Wake up to…") },
+            text = {
+                androidx.compose.foundation.lazy.LazyColumn {
+                    items(options.size) { i ->
+                        val (key, name) = options[i]
+                        Text(name, Modifier.fillMaxWidth().clickable { pickSource = false; save(cfg.copy(source = key, sourceName = name)) }
+                            .padding(vertical = 12.dp))
+                    }
+                }
+            })
+    }
+}
+
 @Composable
 private fun PhoneFolders(vm: MainViewModel) {
     val context = LocalContext.current
@@ -702,6 +818,7 @@ fun MoreTab(vm: MainViewModel, settings: ServerSettings, player: PlayerConnectio
                 VolumeLeveling()
             }
             Group("Music folders on this phone", collapsed = false) { PhoneFolders(vm) }
+            Group("Sleep & alarm", collapsed = true) { SleepAlarm(vm) }
             Button(onClick = { vm.disconnect() }, Modifier.fillMaxWidth()) { Text("Connect to a NoTrackTunes server") }
             Text("With a server you also get playlists, syncing, remote control between devices, tagging and downloads.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -742,6 +859,7 @@ fun MoreTab(vm: MainViewModel, settings: ServerSettings, player: PlayerConnectio
                 VolumeLeveling()
             }
             Group("Music folders on this phone", collapsed = true) { PhoneFolders(vm) }
+            Group("Sleep & alarm", collapsed = true) { SleepAlarm(vm) }
             Group("Advanced", collapsed = true) {
                 if (settings.baseUrl.startsWith("http://")) Text(
                     "⚠ Unencrypted http. That's fine over WireGuard, Tailscale or your own Wi-Fi, because the VPN or network protects it. " +

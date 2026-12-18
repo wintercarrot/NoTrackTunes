@@ -2,6 +2,7 @@ package app.notracktunes.ui
 
 import app.notracktunes.data.Pairing
 import app.notracktunes.data.LocalSearch
+import app.notracktunes.data.LocalRadio
 import app.notracktunes.data.Pinning
 import android.app.Application
 import androidx.compose.runtime.getValue
@@ -196,6 +197,74 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun rescanPhone() = launchSafe { LocalLibrary.rescan(app, phoneFolders.map { it.path }); refreshAll(); loadFolders() }
 
+    /** Music on the phone changed (copied over USB, downloaded, deleted): reload after things settle. */
+    private var phoneChangeJob: Job? = null
+    fun phoneMusicChanged() {
+        phoneChangeJob?.cancel()
+        phoneChangeJob = viewModelScope.launch {
+            delay(3000)
+            if (localOnly) refreshAll()
+            if (phoneFolders.isNotEmpty()) loadFolders()
+        }
+    }
+
+    // ---- ratings & favourites ----
+    var favourites by mutableStateOf<List<Track>>(emptyList()); private set
+    var continueList by mutableStateOf<List<Track>>(emptyList()); private set
+    fun loadFavourites() = launchSafe { favourites = api()?.favourites() ?: emptyList() }
+    fun loadContinue() = launchSafe { continueList = api()?.continueListening() ?: emptyList() }
+    fun rate(t: Track, rating: Int? = null, loved: Boolean? = null) = launchSafe {
+        val a = api() ?: return@launchSafe
+        a.rate(t.id, rating, loved)
+        fun up(l: List<Track>) = l.map { if (it.id == t.id) it.copy(rating = rating ?: it.rating, loved = loved?.let { b -> if (b) 1 else 0 } ?: it.loved) else it }
+        tracks = up(tracks); browseTracks = up(browseTracks); albumTracks = up(albumTracks)
+        favourites = if (loved == true && favourites.none { it.id == t.id }) listOf(up(listOf(t))[0]) + favourites else up(favourites).filter { it.loved == 1 }
+        detail = detail?.let { d -> d.copy(tracks = up(d.tracks)) }
+        message = when { loved == true -> "❤ Added to favourites"; loved == false -> "Removed from favourites"; rating == 0 -> "Rating cleared"; else -> "Rated ${"★".repeat(rating ?: 0)}" }
+    }
+    /** Best known copy of a track (with its rating), e.g. for the now-playing song. */
+    fun known(id: Int?): Track? = id?.let { i -> (favourites + tracks + browseTracks + albumTracks).firstOrNull { it.id == i } }
+
+    // ---- offline radio: "more like this" from your own library ----
+    var radioOn by mutableStateOf(false); private set
+    private val radioSeen = mutableSetOf<Int>()
+    fun startRadio(player: PlayerConnection, seed: Track? = null, artist: String? = null, genre: String? = null) = launchSafe {
+        val list = if (localOnly) {
+            val s = seed ?: localTracks.filter { (artist != null && it.artist == artist) || (genre != null && it.genre == genre) }.randomOrNull()
+            s?.let { LocalRadio.mix(localTracks, it) }
+        } else api()?.radio(seed?.id, artist, genre)?.tracks
+        if (list.isNullOrEmpty()) { message = "Nothing similar found in your library"; return@launchSafe }
+        play(player, list, 0)
+        radioOn = true
+        radioSeen.clear(); radioSeen += list.map { it.id }
+        message = "📻 Radio: ${seed?.title ?: artist ?: genre ?: ""} — more songs are added as it plays"
+    }
+    /** Called while playing: near the end of a radio queue, add more similar songs. */
+    fun extendRadio(player: PlayerConnection) {
+        val c = player.controller ?: return
+        if (!radioOn || c.mediaItemCount == 0 || c.mediaItemCount - c.currentMediaItemIndex > 3) return
+        val last = c.getMediaItemAt(c.mediaItemCount - 1).mediaId
+        radioOn = false  // one request at a time
+        launchSafe {
+            val more = if (localOnly) {
+                val seed = localTracks.firstOrNull { "local:${it.id}" == last }
+                seed?.let { LocalRadio.mix(localTracks, it, 25, radioSeen).drop(1) }
+            } else last.toIntOrNull()?.let { api()?.radio(it, exclude = radioSeen.toList(), limit = 25)?.tracks?.filter { t -> t.id.toString() != last } }
+            if (!more.isNullOrEmpty()) {
+                radioSeen += more.map { it.id }
+                player.controller?.addMediaItems(more.map { it.toMediaItem() }); pushQueue(player)
+            }
+            radioOn = true
+        }
+    }
+
+    // ---- podcasts (episodes stream from the server; position is remembered there) ----
+    fun playEpisode(player: PlayerConnection, id: Int, title: String?, podcast: String?, duration: Double?, position: Double) {
+        radioOn = false; target = null
+        player.play(listOf(Track(id = -id, title = title, artist = podcast, album = "Podcast", duration = duration)), 0,
+            if (duration != null && position > duration - 20) 0 else (position * 1000).toLong())
+    }
+
     fun openGenre(name: String) = launchSafe {
         browseTracks = if (localOnly) localTracks.filter { it.genre == name } else api()?.tracks(genre = name) ?: emptyList()
     }
@@ -291,6 +360,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Play a list: here, or on the device picked in Devices (Spotify-style "play on …"). */
     fun play(player: PlayerConnection, list: List<Track>, index: Int) {
         if (list.isEmpty()) return
+        radioOn = false
         val remote = target?.takeIf { t -> !localOnly && app.live.players.value.any { it.id == t } }
         if (remote != null && list.all { it.localUri == null }) {
             viewModelScope.launch {

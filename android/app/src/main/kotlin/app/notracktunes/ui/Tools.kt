@@ -50,6 +50,8 @@ import app.notracktunes.data.Track
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -75,6 +77,9 @@ sealed interface Tool {
     data class SmartEdit(val id: Int?) : Tool
     data object Insights : Tool
     data object Sound : Tool
+    data object Podcasts : Tool
+    data object Favourites : Tool
+    data object Continue : Tool
 }
 
 // ---- tiny JSON helpers (tool screens talk to the API untyped) ----
@@ -86,7 +91,7 @@ private fun JsonObject?.d(k: String): Double? = (this?.get(k) as? JsonPrimitive)
 private fun JsonObject?.b(k: String): Boolean? = (this?.get(k) as? JsonPrimitive)?.booleanOrNull
 
 @Composable
-fun ToolScreen(vm: MainViewModel, tool: Tool, onClose: () -> Unit) {
+fun ToolScreen(vm: MainViewModel, tool: Tool, player: PlayerConnection, onClose: () -> Unit) {
     BackHandler { onClose() }
     Surface(Modifier.fillMaxSize()) {
         when (tool) {
@@ -97,6 +102,28 @@ fun ToolScreen(vm: MainViewModel, tool: Tool, onClose: () -> Unit) {
             is Tool.SmartEdit -> SmartEditScreen(vm, tool.id, onClose)
             Tool.Insights -> InsightsScreen(vm, onClose)
             Tool.Sound -> SoundScreen(onClose)
+            Tool.Podcasts -> PodcastsScreen(vm, player, onClose)
+            Tool.Favourites -> {
+                LaunchedEffect(Unit) { vm.loadFavourites() }
+                TrackList(vm, vm.favourites, player, header = {
+                    Column {
+                        BackTitle("❤ Favourites", onBack = onClose)
+                        if (vm.favourites.isNotEmpty()) PlayAllRow({ vm.play(player, vm.favourites, 0) }, { vm.shuffle(player, vm.favourites) },
+                            { vm.download(vm.favourites) }, { vm.addToQueue(player, vm.favourites) })
+                        else Text("No favourites yet: long-press a song → ❤ Add to favourites, or tap ♡ in the player.",
+                            Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }) { i -> vm.play(player, vm.favourites, i) }
+            }
+            Tool.Continue -> {
+                LaunchedEffect(Unit) { vm.loadContinue() }
+                TrackList(vm, vm.continueList, player, header = {
+                    Column {
+                        BackTitle("⏯ Continue listening", onBack = onClose)
+                        Hint("Files longer than 20 minutes remember where you stopped (on the phone and the server).")
+                    }
+                }) { i -> vm.play(player, vm.continueList, i) }
+            }
         }
     }
 }
@@ -584,6 +611,7 @@ private fun Columns(values: List<Int>, labels: List<String>) {
 
 @Composable
 private fun InsightsScreen(vm: MainViewModel, onClose: () -> Unit) {
+    val scope = rememberCoroutineScope()
     var tab by remember { mutableStateOf("listening") }
     var period by remember { mutableStateOf("month") }
     var data by remember { mutableStateOf<JsonObject?>(null) }
@@ -686,11 +714,124 @@ private fun InsightsScreen(vm: MainViewModel, onClose: () -> Unit) {
                         Text("Low-bitrate songs: ${r["low_bitrate"].a().size}", style = MaterialTheme.typography.bodyMedium)
                         val sp = r["spellings"].a()
                         if (sp.isNotEmpty()) {
-                            Hint("Same artist, different spelling (long-press a song → Edit tags):")
-                            sp.forEach { g -> Text(g.a().joinToString("  ·  ") { (it as? JsonPrimitive)?.contentOrNull ?: "" }, style = MaterialTheme.typography.bodySmall) }
+                            val canFix = vm.serverFeatures["tagging"] == true
+                            Hint(if (canFix) "Same artist, different spelling — tap the one to keep:" else "Same artist, different spelling (turn on Tagging on the server to fix them here):")
+                            sp.forEach { g ->
+                                val names = g.a().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                                if (canFix) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    names.forEach { n ->
+                                        OutlinedButton(onClick = {
+                                            scope.launch {
+                                                err = try {
+                                                    val res = vm.raw("POST", "api/library/fix/spelling", buildJsonObject {
+                                                        put("names", JsonArray(names.map { JsonPrimitive(it) })); put("use", n) }).o()
+                                                    lib = vm.raw("GET", "api/stats/library").o()
+                                                    vm.message = "${res.i("changed") ?: 0} songs now say “$n”"; null
+                                                } catch (e: Exception) { e.message }
+                                            }
+                                        }) { Text(n, maxLines = 1) }
+                                    }
+                                } else Text(names.joinToString("  ·  "), style = MaterialTheme.typography.bodySmall)
+                            }
                         }
                         Spacer(Modifier.height(24.dp))
                     }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- podcasts
+
+@Composable
+private fun PodcastsScreen(vm: MainViewModel, player: PlayerConnection, onClose: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var pods by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
+    var eps by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
+    var open by remember { mutableStateOf<Int?>(null) }
+    var url by remember { mutableStateOf("") }
+    var err by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    suspend fun load() {
+        err = try {
+            pods = vm.raw("GET", "api/podcasts").a().mapNotNull { it.o() }
+            eps = vm.raw("GET", "api/podcasts/episodes", query = buildMap { put("limit", "150"); open?.let { put("podcast_id", it.toString()) } })
+                .a().mapNotNull { it.o() }
+            null
+        } catch (e: Exception) { e.message }
+    }
+    LaunchedEffect(open) { load() }
+    // downloads run on the server: refresh while one is going
+    LaunchedEffect(eps) { if (eps.any { it.s("status") == "downloading" }) { kotlinx.coroutines.delay(3000); load() } }
+    val pod = pods.firstOrNull { it.i("id") == open }
+    if (open != null) BackHandler { open = null }
+    Column(Modifier.fillMaxSize()) {
+        BackTitle(pod?.s("title") ?: "🎙 Podcasts", onBack = { if (open != null) open = null else onClose() })
+        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (open == null) item {
+                OutlinedTextField(url, { url = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Feed (RSS) link") },
+                    placeholder = { Text("https://…/feed.xml") })
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Button(enabled = url.isNotBlank() && !busy, onClick = {
+                        busy = true
+                        scope.launch {
+                            err = try { vm.raw("POST", "api/podcasts", buildJsonObject { put("url", url.trim()) }); url = ""; null }
+                                  catch (e: Exception) { e.message }
+                            load(); busy = false
+                        }
+                    }) { Text(if (busy) "Fetching…" else "Subscribe") }
+                    Hint("Checked every 6 hours by your server.")
+                }
+                ErrorText(err)
+                if (pods.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    pods.forEach { p ->
+                        androidx.compose.material3.AssistChip(onClick = { open = p.i("id") },
+                            label = { Text("${p.s("title") ?: "?"} (${p.i("unplayed") ?: 0})", maxLines = 1) })
+                    }
+                }
+                if (pods.isEmpty()) Hint("No podcasts yet. Paste the feed link of a podcast (on its website, usually “RSS”). OPML import from other apps is in the web interface.")
+            } else item {
+                pod?.let { p ->
+                    p.s("error")?.let { ErrorText("⚠ $it") }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.Checkbox(p.i("auto_download") == 1, { on ->
+                            scope.launch { runCatching { vm.raw("PUT", "api/podcasts/${p.i("id")}/auto", buildJsonObject { put("auto_download", on) }) }; load() }
+                        })
+                        Text("Download new episodes automatically", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { scope.launch { err = runCatching { vm.raw("POST", "api/podcasts/${p.i("id")}/refresh"); null }.getOrElse { it.message }; load() } }) { Text("↻ Check now") }
+                        TextButton(onClick = { scope.launch { runCatching { vm.raw("DELETE", "api/podcasts/${p.i("id")}") }; open = null; load() } }) { Text("Unsubscribe") }
+                    }
+                    ErrorText(err)
+                }
+            }
+            items(eps.size) { k ->
+                val e = eps[k]
+                val id = e.i("id") ?: return@items
+                val played = e.i("played") == 1
+                val pos = e.d("position") ?: 0.0
+                Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                    Text(e.s("title") ?: "Episode", fontWeight = if (played) FontWeight.Normal else FontWeight.SemiBold,
+                        color = if (played) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface, maxLines = 2)
+                    Hint(listOfNotNull(if (open == null) e.s("podcast") else null,
+                        e.d("published")?.let { java.text.DateFormat.getDateInstance().format(java.util.Date((it * 1000).toLong())) },
+                        e.d("duration")?.let { fmtSec(it) }, if (pos > 0 && !played) "⏯ ${fmtSec(pos)}" else null,
+                        if (played) "✓ played" else null).joinToString(" · "))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        when {
+                            e.i("downloaded") == 1 -> Button(onClick = { vm.playEpisode(player, id, e.s("title"), e.s("podcast"), e.d("duration"), pos) }) { Text("▶ Play") }
+                            e.s("status") == "downloading" -> Hint("Downloading on the server…")
+                            else -> OutlinedButton(onClick = { scope.launch { runCatching { vm.raw("POST", "api/podcasts/episodes/$id/download") }; load() } }) { Text("⬇ Get episode") }
+                        }
+                        TextButton(onClick = { scope.launch {
+                            runCatching { vm.raw("PUT", "api/podcasts/episodes/$id/position", buildJsonObject { put("position", 0); put("played", !played) }) }; load() } }) {
+                            Text(if (played) "Mark unplayed" else "Mark played")
+                        }
+                    }
+                    e.s("status")?.takeIf { it.startsWith("failed") }?.let { ErrorText(it) }
+                    HorizontalDivider()
                 }
             }
         }

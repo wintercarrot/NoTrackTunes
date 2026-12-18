@@ -85,6 +85,7 @@ class PlaybackService : MediaLibraryService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
         player.addListener(listener)
+        SleepTimer.attach(player)
         // Equalizer & sound: per output (speaker / headphones / Bluetooth), re-applied when either changes.
         sound = SoundEngine(this, player).also { it.apply() }
         Sound.prefs(this).registerOnSharedPreferenceChangeListener(soundPrefs)
@@ -160,6 +161,10 @@ class PlaybackService : MediaLibraryService() {
     /** Give an item its playable URI: a phone file (local:<id>) or the server stream. */
     private fun resolve(item: MediaItem): MediaItem {
         val id = item.mediaId
+        if (id.startsWith("ep:")) {   // podcast episode, streamed from the server
+            val ep = id.removePrefix("ep:").toIntOrNull() ?: return item
+            return app.api()?.let { item.buildUpon().setUri(Uri.parse(it.episodeStreamUrl(ep))).build() } ?: item
+        }
         // Prefer a downloaded copy on the phone (works without the server), then the server stream.
         val uri = if (id.startsWith("local:")) id.removePrefix("local:").toLongOrNull()?.let { LocalLibrary.uriFor(it) }
                   else id.toIntOrNull()?.let { n -> app.downloads.uriFor(n) ?: app.api()?.let { Uri.parse(it.streamUrl(n)) } }
@@ -190,7 +195,9 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
-        session?.player?.let { savePosition(it, force = true) }
+        session?.player?.let { savePosition(it, force = true); saveResume(it) }
+        SleepTimer.detach()
+        NowPlayingWidget.update(this, NowPlayingWidget.Info(null, null, false, null))
         app.live.onCommand = null
         app.live.stop()
         Sound.prefs(this).unregisterOnSharedPreferenceChangeListener(soundPrefs)
@@ -231,6 +238,21 @@ class PlaybackService : MediaLibraryService() {
             return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(resolved, index.coerceIn(0, (resolved.size - 1).coerceAtLeast(0)), startPositionMs))
         }
 
+        // Play pressed on the widget / headset while the player wasn't running: continue the last queue.
+        override fun onPlaybackResumption(mediaSession: MediaSession, controller: MediaSession.ControllerInfo):
+                ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            val f = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+            scope.launch {
+                val q = runCatching { app.api()?.queue() }.getOrNull()
+                val items = q?.tracks?.map { resolve(it.toMediaItem()) }?.filter { it.localConfiguration != null }.orEmpty()
+                    .ifEmpty { app.downloads.tracks().map { resolve(it.toMediaItem()) }.filter { it.localConfiguration != null } }
+                val idx = (q?.position?.queueIndex ?: q?.current ?: 0).coerceIn(0, (items.size - 1).coerceAtLeast(0))
+                val pos = ((q?.position?.position ?: 0.0) * 1000).toLong()
+                f.set(MediaSession.MediaItemsWithStartPosition(items, idx, if (items.isEmpty()) 0 else pos))
+            }
+            return f
+        }
+
         override fun onGetLibraryRoot(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, params: LibraryParams?) =
             Futures.immediateFuture(LibraryResult.ofItem(this@PlaybackService.browser.root(), params))
 
@@ -268,7 +290,18 @@ class PlaybackService : MediaLibraryService() {
         override fun onAudioSessionIdChanged(audioSessionId: Int) { sound?.apply() }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            session?.player?.let { saveResume(it, previous = true) }
             playedMs = 0; reported = false; startedAt = System.currentTimeMillis() / 1000.0
+            resumeChecked = null
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) SleepTimer.onPausedAtEnd()
+        }
+
+        override fun onPlaybackStateChanged(state: Int) {
+            val p = session?.player ?: return
+            if (state == Player.STATE_READY) restoreResume(p)
         }
 
         // Volume leveling: re-evaluate when the file's tags become known.
@@ -279,11 +312,13 @@ class PlaybackService : MediaLibraryService() {
         override fun onEvents(player: Player, events: Player.Events) {
             if (events.containsAny(Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION,
                     Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_VOLUME_CHANGED)) reportLive(player, force = true)
+            if (events.containsAny(Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_MEDIA_METADATA_CHANGED,
+                    Player.EVENT_MEDIA_ITEM_TRANSITION)) updateWidget(player)
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             val p = session?.player ?: return
-            if (isPlaying) startTicker(p) else { ticker?.cancel(); savePosition(p, force = true) }
+            if (isPlaying) startTicker(p) else { ticker?.cancel(); savePosition(p, force = true); saveResume(p) }
         }
     }
 
@@ -296,8 +331,10 @@ class PlaybackService : MediaLibraryService() {
                 val now = System.currentTimeMillis()
                 if (p.isPlaying) playedMs += now - last
                 last = now
+                lastPos = p.currentPosition
                 maybeReport(p)
                 savePosition(p, force = false)
+                if (System.currentTimeMillis() - lastResume > 15_000) saveResume(p)
                 reportLive(p, force = false)
             }
         }
@@ -334,4 +371,72 @@ class PlaybackService : MediaLibraryService() {
         val api = app.api() ?: return
         scope.launch(Dispatchers.IO) { runCatching { api.setPosition(index, seconds, id) } }
     }
+
+    // ---- remembered position for long files (audiobooks, mixes) and podcast episodes ----
+    private val resumePrefs by lazy { getSharedPreferences("resume", MODE_PRIVATE) }
+    private var lastResume = 0L
+    private var resumeChecked: String? = null
+    private var lastItem: Pair<String, Long>? = null   // mediaId, duration: for saving when switching songs
+
+    private fun isLong(p: Player) = p.duration != C.TIME_UNSET && p.duration >= LONG_MS
+
+    private fun saveResume(p: Player, previous: Boolean = false) {
+        lastResume = System.currentTimeMillis()
+        val (id, dur, pos) = if (previous) {
+            val li = lastItem ?: return
+            Triple(li.first, li.second, lastPos)
+        } else {
+            val id = p.currentMediaItem?.mediaId ?: return
+            if (!isLong(p) && !id.startsWith("ep:")) return
+            Triple(id, p.duration, p.currentPosition)
+        }
+        if (dur < LONG_MS && !id.startsWith("ep:")) return
+        val done = pos < 15_000 || pos > dur - 20_000
+        resumePrefs.edit().apply { if (done) remove(id) else putLong(id, pos) }.apply()
+        val api = app.api() ?: return
+        val sec = pos / 1000.0
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                if (id.startsWith("ep:")) api.saveEpisodePosition(id.removePrefix("ep:").toInt(), if (pos > dur - 20_000) dur / 1000.0 else sec)
+                else id.toIntOrNull()?.let { api.saveResume(it, sec) }
+            }
+        }
+    }
+    private var lastPos = 0L
+
+    private fun restoreResume(p: Player) {
+        val id = p.currentMediaItem?.mediaId ?: return
+        lastItem = id to p.duration
+        if (resumeChecked == id) return
+        resumeChecked = id
+        if (!isLong(p) || p.currentPosition > 5_000) return
+        val saved = resumePrefs.getLong(id, 0L)
+        if (saved > 0) { p.seekTo(saved); return }
+        val n = id.toIntOrNull() ?: return
+        val api = app.api() ?: return
+        scope.launch {
+            val r = runCatching { api.resume(n) }.getOrNull() ?: return@launch
+            if (r.position > 0 && p.currentMediaItem?.mediaId == id && p.currentPosition < 5_000) p.seekTo((r.position * 1000).toLong())
+        }
+    }
+
+    // ---- home-screen widget ----
+    private var widgetJob: com.google.common.util.concurrent.ListenableFuture<android.graphics.Bitmap>? = null
+    private fun updateWidget(p: Player) {
+        lastPos = p.currentPosition
+        p.currentMediaItem?.mediaId?.let { lastItem = it to p.duration }
+        val md = p.mediaMetadata
+        val base = NowPlayingWidget.Info(md.title?.toString(), md.artist?.toString(), p.isPlaying, null)
+        NowPlayingWidget.update(this, base)
+        val loader = session?.bitmapLoader ?: return
+        widgetJob?.cancel(false)
+        val f = loader.loadBitmapFromMetadata(md) ?: return
+        widgetJob = f
+        f.addListener({
+            val bmp = runCatching { f.get() }.getOrNull() ?: return@addListener
+            NowPlayingWidget.update(this, base.copy(playing = p.isPlaying, cover = NowPlayingWidget.small(bmp)))
+        }, androidx.core.content.ContextCompat.getMainExecutor(this))
+    }
 }
+
+private const val LONG_MS = 20 * 60 * 1000L

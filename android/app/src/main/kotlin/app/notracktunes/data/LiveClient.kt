@@ -27,7 +27,7 @@ data class LiveState(
 )
 
 data class LivePlayer(val id: String, val name: String, val kind: String, val state: LiveState) {
-    val isSpeakers get() = kind == "multiroom"
+    val isSpeakers get() = kind == "multiroom" || kind == "sonos"
 }
 
 data class LiveCommand(val action: String, val position: Double?, val volume: Double?, val queueIndex: Int?, val autoplay: Boolean)
@@ -49,6 +49,8 @@ class LiveClient(private val http: OkHttpClient) {
     val me: StateFlow<String?> = _me
 
     /** Called on the main thread for commands sent to this phone. */
+    /** The server noticed new/changed music in its folders. */
+    @Volatile var onLibraryChanged: (() -> Unit)? = null
     var onCommand: ((LiveCommand) -> Unit)? = null
 
     fun start(base: HttpUrl, deviceName: String) {
@@ -95,6 +97,7 @@ class LiveClient(private val http: OkHttpClient) {
         fun num(k: String, o: JsonObject) = runCatching { o[k]?.jsonPrimitive?.doubleOrNull }.getOrNull()
         when (str("type")) {
             "welcome" -> _me.value = str("player_id")
+            "library" -> main.post { onLibraryChanged?.invoke() }
             "players" -> _players.value = runCatching {
                 m["players"]!!.jsonArray.map { e ->
                     val p = e.jsonObject

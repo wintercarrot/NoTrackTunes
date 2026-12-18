@@ -16,6 +16,10 @@
     <!-- Optional "Stay reachable" for remote control while the app is closed (off by default). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Wake-up alarm (Sleep & alarm): exact alarm clock. USE_EXACT_ALARM is granted to alarm apps on 13+. -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
 
     <application
         android:name=".NttApp"
@@ -73,6 +77,32 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Keeps a connection to the user's own music server so their other devices can remote-control playback on this phone." />
         </service>
+
+        <!-- Wake-up alarm screen (over the lock screen). -->
+        <activity
+            android:name=".playback.AlarmActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleInstance"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true" />
+
+        <receiver android:name=".playback.AlarmReceiver" android:exported="false" />
+
+        <!-- Home-screen widget. -->
+        <receiver android:name=".playback.NowPlayingWidget" android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_now_playing" />
+        </receiver>
+
+        <!-- Headset / widget buttons when the player isn't running yet. -->
+        <receiver android:name="androidx.media3.session.MediaButtonReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
 
         <receiver android:name=".playback.BootReceiver" android:exported="false">
             <intent-filter>

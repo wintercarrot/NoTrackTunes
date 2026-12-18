@@ -86,6 +86,8 @@ class ReachableService : Service() {
 /** Restores "Stay reachable" after a reboot. */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED && ReachableService.enabled(context)) ReachableService.start(context)
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+        if (ReachableService.enabled(context)) ReachableService.start(context)
+        Alarm.schedule(context)   // alarms don't survive a reboot
     }
 }

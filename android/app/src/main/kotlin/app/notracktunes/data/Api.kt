@@ -106,6 +106,25 @@ class Api(val base: HttpUrl, private val http: OkHttpClient) {
     suspend fun smart(id: Int): SmartDetail = call("GET", "api/smart/$id")
     suspend fun artists(): List<String> = call("GET", "api/artists")
     suspend fun folders(): List<Folder> = call("GET", "api/folders")
+    suspend fun rate(trackId: Int, rating: Int? = null, loved: Boolean? = null): kotlinx.serialization.json.JsonElement =
+        call("PUT", "api/tracks/$trackId/rating", kotlinx.serialization.json.buildJsonObject {
+            rating?.let { put("rating", kotlinx.serialization.json.JsonPrimitive(it)) }
+            loved?.let { put("loved", kotlinx.serialization.json.JsonPrimitive(it)) }
+        }.toString())
+    suspend fun favourites(): List<Track> = call("GET", "api/favourites")
+    suspend fun continueListening(): List<Track> = call("GET", "api/resume")
+    suspend fun radio(trackId: Int? = null, artist: String? = null, genre: String? = null, exclude: List<Int> = emptyList(), limit: Int = 50): Radio =
+        call("GET", "api/radio", query = buildMap {
+            trackId?.let { put("track_id", it.toString()) }; artist?.let { put("artist", it) }; genre?.let { put("genre", it) }
+            if (exclude.isNotEmpty()) put("exclude", exclude.takeLast(300).joinToString(","))
+            put("limit", limit.toString())
+        })
+    suspend fun resume(trackId: Int): Resume = call("GET", "api/tracks/$trackId/resume")
+    suspend fun saveResume(trackId: Int, position: Double): kotlinx.serialization.json.JsonElement =
+        call("PUT", "api/tracks/$trackId/resume", """{"position":$position}""")
+    suspend fun saveEpisodePosition(episodeId: Int, position: Double): kotlinx.serialization.json.JsonElement =
+        call("PUT", "api/podcasts/episodes/$episodeId/position", """{"position":$position}""")
+    fun episodeStreamUrl(episodeId: Int): String = url("api/podcasts/episodes/$episodeId/stream").toString()
     suspend fun folderTracks(path: String): List<Track> = call("GET", "api/tracks", query = mapOf("folder" to path, "limit" to "5000"))
     suspend fun genres(): List<String> = call("GET", "api/genres")
     suspend fun createPlaylist(name: String): PlaylistDetail =

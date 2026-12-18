@@ -80,10 +80,18 @@ import app.notracktunes.data.mediaId
 private fun TrackMenu(vm: MainViewModel, player: PlayerConnection, t: Track, expanded: Boolean, onDismiss: () -> Unit,
                       extra: List<Pair<String, () -> Unit>> = emptyList()) {
     var pickPlaylist by remember { mutableStateOf(false) }
+    var rating by remember { mutableStateOf(false) }
     if (pickPlaylist) AddToPlaylistDialog(vm, listOf(t)) { pickPlaylist = false }
+    if (rating) RatingDialog(t.title ?: "Song", t.rating, { rating = false }) { vm.rate(t, rating = it) }
     DropdownMenu(expanded, onDismiss) {
         DropdownMenuItem({ Text("Play next") }, { onDismiss(); vm.playNext(player, t) })
         DropdownMenuItem({ Text("Add to queue") }, { onDismiss(); vm.addToQueue(player, listOf(t)) })
+        DropdownMenuItem({ Text("📻 Start radio") }, { onDismiss(); vm.startRadio(player, t) })
+        if (!vm.localOnly && t.localUri == null && vm.serverOnline != false) {
+            DropdownMenuItem({ Text(if (t.loved == 1) "Remove from favourites" else "❤ Add to favourites") },
+                { onDismiss(); vm.rate(t, loved = t.loved != 1) })
+            DropdownMenuItem({ Text(if (t.rating > 0) "Rating: ${"★".repeat(t.rating)}" else "Rate…") }, { onDismiss(); rating = true })
+        }
         if (!vm.localOnly) {
             DropdownMenuItem({ Text("Add to playlist…") }, { onDismiss(); pickPlaylist = true })
             DropdownMenuItem({ Text("Download to phone") }, { onDismiss(); vm.download(listOf(t)) })
@@ -92,6 +100,21 @@ private fun TrackMenu(vm: MainViewModel, player: PlayerConnection, t: Track, exp
         }
         extra.forEach { (label, fn) -> DropdownMenuItem({ Text(label) }, { onDismiss(); fn() }) }
     }
+}
+
+@Composable
+fun RatingDialog(title: String, current: Int, onDismiss: () -> Unit, onRate: (Int) -> Unit) {
+    androidx.compose.material3.AlertDialog(onDismissRequest = onDismiss, title = { Text(title, maxLines = 2) },
+        text = {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                (1..5).forEach { k ->
+                    Text(if (k <= current) "★" else "☆", Modifier.clickable { onRate(k); onDismiss() }.padding(6.dp),
+                        style = MaterialTheme.typography.headlineMedium, color = androidx.compose.ui.graphics.Color(0xFFE0A000))
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+        dismissButton = { if (current > 0) TextButton(onClick = { onRate(0); onDismiss() }) { Text("Clear") } })
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -108,6 +131,8 @@ fun TrackRow(vm: MainViewModel, player: PlayerConnection, t: Track, playing: Boo
             Text(listOfNotNull(t.artist, t.album).joinToString(" — "), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        if (t.loved == 1) Text("❤ ", style = MaterialTheme.typography.bodySmall, color = androidx.compose.ui.graphics.Color(0xFFE0245E))
+        if (t.rating > 0) Text("★${t.rating} ", style = MaterialTheme.typography.bodySmall, color = androidx.compose.ui.graphics.Color(0xFFE0A000))
         if (downloaded) Text("✓ ", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
         Text(fmtSec(t.duration), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Box {
@@ -198,6 +223,8 @@ fun LibraryTab(vm: MainViewModel, player: PlayerConnection) {
                 BackTitle(opened) { openArtist = null; openGenre = null }
                 if (list.isNotEmpty()) PlayAllRow({ vm.play(player, list, 0) }, { vm.shuffle(player, list) },
                     if (vm.localOnly) null else ({ vm.download(list) }), { vm.addToQueue(player, list) })
+                if (list.isNotEmpty()) TextButton(onClick = { vm.startRadio(player, artist = openArtist, genre = openGenre) },
+                    Modifier.padding(horizontal = 8.dp)) { Text(if (openArtist != null) "📻 Artist radio" else "📻 Genre radio") }
             }
         }) { i -> vm.play(player, list, i) }
         return
@@ -371,6 +398,20 @@ fun PlaylistsTab(vm: MainViewModel, player: PlayerConnection) {
                 Text("New smart playlist", color = MaterialTheme.colorScheme.primary)
             }
             HorizontalDivider()
+            Column(Modifier.fillMaxWidth().clickable { vm.tool = Tool.Favourites }.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Text("❤ Favourites"); Text("Songs you marked with ❤", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            HorizontalDivider()
+            Column(Modifier.fillMaxWidth().clickable { vm.tool = Tool.Continue }.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Text("⏯ Continue listening"); Text("Audiobooks and long mixes you started", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            HorizontalDivider()
+            if (vm.serverFeatures["podcasts"] == true) {
+                Column(Modifier.fillMaxWidth().clickable { vm.tool = Tool.Podcasts }.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    Text("🎙 Podcasts"); Text("Your subscriptions, downloaded on the server", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                HorizontalDivider()
+            }
         }
         if (vm.playlists.isEmpty()) item {
             Text(if (vm.localOnly) "Playlists live on your NoTrackTunes server. Connect one in the More tab."

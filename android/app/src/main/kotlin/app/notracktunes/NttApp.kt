@@ -69,6 +69,7 @@ class NttApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        app.notracktunes.playback.Alarm.schedule(this)   // keep the wake-up alarm set (e.g. after an update)
         settingsRepo = SettingsRepo(this)
         settings = settingsRepo.settings.stateIn(scope, SharingStarted.Eagerly, null)
     }

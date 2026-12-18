@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">NoTrackTunes</string>
+    <string name="widget_description">What\'s playing, with play/pause and skip</string>
+    <string name="widget_idle">Tap to open</string>
+    <string name="widget_prev">Previous</string>
+    <string name="widget_play">Play or pause</string>
+    <string name="widget_next">Next</string>
 </resources>
