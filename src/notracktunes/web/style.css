@@ -255,3 +255,26 @@ body.ml #output-wrap { grid-area: out; display: flex; gap: 6px; align-items: cen
 body.ml #np-love { grid-area: lov; align-self: center; }
 body.ml #lyrics { top: 86px; bottom: auto; }
 @media (max-width: 700px) { body.ml { grid-template: auto 1fr / 1fr; grid-template-areas: "player" "main"; } }
+
+/* Forced theme (Settings → Look → Theme); beats the system preference. */
+:root.dark { --bg: #121417; --panel: #1b1e23; --row: #22262c; --text: #e6e6e6; --muted: #9aa0a6; color-scheme: dark; }
+:root.light { --bg: #f6f7f9; --panel: #ffffff; --row: #eceef1; --text: #1d1f23; --muted: #5f6670; color-scheme: light; }
+.swatches { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0 8px; }
+.swatch { width: 26px; height: 26px; border-radius: 50%; padding: 0; border: 2px solid transparent; font-size: 11px; }
+.swatch.on { border-color: var(--text); }
+.swatches input[type=color] { width: 30px; height: 28px; padding: 0; border: 0; background: none; }
+
+/* "Clear" layout: the music look with less on screen. */
+body.clear { font-size: 15px; }
+body.clear #sidebar nav button { padding: 7px 12px; }
+body.clear #stats, body.clear #lb-status { display: none; }
+body.clear td { padding-top: 9px; padding-bottom: 9px; }
+body.clear tbody tr:nth-child(odd) { background: transparent; }
+body.clear tr.track { border-bottom: 1px solid color-mix(in srgb, var(--row) 70%, transparent); }
+body.clear tr.track td:nth-child(2), body.clear thead th:nth-child(2),
+body.clear tr.track td:nth-child(7), body.clear thead th:nth-child(7) { display: none; }   /* track no., plays */
+body.clear tr.track td.sel input, body.clear tr.track td.rate > *, body.clear tr.track td.act button { opacity: 0; transition: opacity .12s; }
+body.clear tr.track:hover td.sel input, body.clear tr.track td.sel input:checked, body.clear tr.track:hover td.rate > *,
+body.clear tr.track:hover td.act button, body.clear tr.track:focus-within td > * { opacity: 1; }
+body.clear .grid.covers { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 28px 22px; }
+body.clear #actions button { border-radius: 999px; }

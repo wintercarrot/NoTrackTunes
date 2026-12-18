@@ -71,8 +71,22 @@ translatePage(document.body);
 const HERE = T(IN_APP ? "this computer" : SHELL === "android" ? "this phone" : "this browser");
 const Here = HERE[0].toUpperCase() + HERE.slice(1);
 // "Music app" look (big covers, player on top): the default in the desktop apps, a setting in browsers.
-const MUSIC_LOOK = (localStorage.getItem("layout") ?? (IN_APP ? "music" : "classic")) === "music";
+// Layouts: "music" (covers, album pages, player on top), "clear" (music look, calmer: fewer columns, bigger rows),
+// "classic" (compact lists, player at the bottom).
+const LAYOUT = (() => { const l = localStorage.getItem("layout") ?? (IN_APP ? "music" : "classic"); return ["music", "clear", "classic"].includes(l) ? l : "classic"; })();
+const MUSIC_LOOK = LAYOUT !== "classic";
 if (MUSIC_LOOK) document.body.classList.add("ml");
+if (LAYOUT === "clear") document.body.classList.add("clear");
+// Theme + accent colour (per browser / app window).
+const ACCENTS = [["", "Default"], ["#4fb38a", "Green"], ["#f0566e", "Red"], ["#3b82f6", "Blue"], ["#8b5cf6", "Purple"],
+  ["#ec4899", "Pink"], ["#f59e0b", "Orange"], ["#14b8a6", "Teal"], ["#9ca3af", "Grey"]];
+function applyTheme() {
+  const mode = localStorage.getItem("theme") ?? "system", accent = localStorage.getItem("accent") ?? "";
+  document.documentElement.classList.toggle("dark", mode === "dark");
+  document.documentElement.classList.toggle("light", mode === "light");
+  if (/^#[0-9a-f]{6}$/i.test(accent)) document.body.style.setProperty("--accent", accent); else document.body.style.removeProperty("--accent");
+}
+applyTheme();
 if (IN_APP) document.body.classList.add("desktop-app");
 
 // Menus from the player bar: above it (bar at the bottom) or below it (bar on top, music look).
@@ -976,14 +990,30 @@ async function showSettings(banner) {
 // Layout choice (stored per browser / app).
 function lookSection() {
   const sel = el("select", {},
-    ...[["music", "Music app — big covers, album pages, player on top"], ["classic", "Classic — compact lists, player at the bottom"]]
-      .map(([v, l]) => el("option", { value: v, ...((MUSIC_LOOK ? "music" : "classic") === v ? { selected: "" } : {}) }, l)));
+    ...[["music", "Music app — big covers, album pages, player on top"], ["clear", "Clear — like Music app, calmer: fewer columns, bigger rows"],
+      ["classic", "Classic — compact lists, player at the bottom"]]
+      .map(([v, l]) => el("option", { value: v, ...(LAYOUT === v ? { selected: "" } : {}) }, l)));
   sel.addEventListener("change", () => { localStorage.setItem("layout", sel.value); location.reload(); });
   const lang = el("select", {},
     ...[["system", "System"], ["en", "English"], ["de", "Deutsch"]]
       .map(([v, l]) => el("option", { value: v, ...(LANG === v ? { selected: "" } : {}) }, l)));
   lang.addEventListener("change", () => { localStorage.setItem("lang", lang.value); location.reload(); });
-  return el("section", {}, el("h4", {}, `Look (${HERE})`), el("label", {}, "Layout"), sel, el("label", {}, "Language"), lang);
+  const theme = el("select", {},
+    ...[["system", "System"], ["dark", "Dark"], ["light", "Light"]]
+      .map(([v, l]) => el("option", { value: v, ...((localStorage.getItem("theme") ?? "system") === v ? { selected: "" } : {}) }, l)));
+  theme.addEventListener("change", () => { localStorage.setItem("theme", theme.value); applyTheme(); });
+  const cur = localStorage.getItem("accent") ?? "";
+  const swatches = el("div", { class: "swatches" }, ...ACCENTS.map(([c, name]) => {
+    const b = el("button", { class: "swatch" + (c === cur ? " on" : ""), title: name, "aria-label": name }, c ? "" : "A");
+    if (c) b.style.background = c;
+    b.addEventListener("click", () => { localStorage.setItem("accent", c); applyTheme(); swatches.querySelectorAll(".swatch").forEach((x) => x.classList.toggle("on", x === b)); });
+    return b;
+  }));
+  const pick = el("input", { type: "color", title: "Own colour", value: /^#[0-9a-f]{6}$/i.test(cur) ? cur : "#4fb38a" });
+  pick.addEventListener("input", () => { localStorage.setItem("accent", pick.value); applyTheme(); swatches.querySelectorAll(".swatch").forEach((x) => x.classList.remove("on")); });
+  swatches.append(pick);
+  return el("section", {}, el("h4", {}, `Look (${HERE})`), el("label", {}, "Layout"), sel, el("label", {}, "Theme"), theme,
+    el("label", {}, "Colour"), swatches, el("label", {}, "Language"), lang);
 }
 
 // Per-browser playback options (stored in this browser only).
