@@ -195,6 +195,7 @@ fun MainScreen(vm: MainViewModel, player: PlayerConnection, settings: ServerSett
     LaunchedEffect(vm.message) { vm.message?.let { android.widget.Toast.makeText(ctx, it, android.widget.Toast.LENGTH_SHORT).show(); vm.message = null } }
     val progress by vm.downloads.progress.collectAsState()
 
+    vm.tool?.let { t -> ToolScreen(vm, t) { vm.tool = null }; return }
     if (fullPlayer) {
         BackHandler { fullPlayer = false }
         PlayerScreen(player, vm) { fullPlayer = false }
@@ -676,9 +677,19 @@ fun MoreTab(vm: MainViewModel, settings: ServerSettings, player: PlayerConnectio
                 Text(settings.baseUrl, style = MaterialTheme.typography.bodyLarge)
                 vm.stats?.let { Text("${it.tracks} tracks · ${it.artists} artists · ${it.albums} albums", style = MaterialTheme.typography.bodySmall) }
                 Button(onClick = { showWeb = true }, Modifier.fillMaxWidth()) { Text("Open full web interface") }
-                Text("Tagging, downloads, duplicates and ⚙ Settings live in the web interface.",
+                Text("Server ⚙ Settings, tag history and sync status live in the web interface.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedButton(onClick = { vm.refreshAll() }, Modifier.fillMaxWidth()) { Text("Refresh library") }
+            }
+            Group("Tools") {
+                val f = vm.serverFeatures
+                if (f["downloads"] == true) OutlinedButton(onClick = { vm.tool = Tool.Downloads }, Modifier.fillMaxWidth()) { Text("⬇ Download music") }
+                OutlinedButton(onClick = { vm.tool = Tool.Import }, Modifier.fillMaxWidth()) { Text("Import a playlist (Spotify CSV, M3U, YouTube…)") }
+                OutlinedButton(onClick = { vm.tool = Tool.SmartEdit(null) }, Modifier.fillMaxWidth()) { Text("✨ New smart playlist") }
+                OutlinedButton(onClick = { vm.tool = Tool.Duplicates }, Modifier.fillMaxWidth()) { Text("Find duplicates") }
+                Text(if (f["tagging"] == true) "Edit a song's tags: long-press it → Edit tags."
+                     else "Tag editing: turn on Tagging in the server's Settings, then long-press a song → Edit tags.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Group("Music on this phone") {
                 Text("${downloaded.size} songs downloaded. They play even when the server is off (saved in Music/NoTrackTunes). " +

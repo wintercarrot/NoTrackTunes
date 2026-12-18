@@ -87,6 +87,8 @@ private fun TrackMenu(vm: MainViewModel, player: PlayerConnection, t: Track, exp
         if (!vm.localOnly) {
             DropdownMenuItem({ Text("Add to playlist…") }, { onDismiss(); pickPlaylist = true })
             DropdownMenuItem({ Text("Download to phone") }, { onDismiss(); vm.download(listOf(t)) })
+            if (vm.serverFeatures["tagging"] == true && vm.serverOnline != false)
+                DropdownMenuItem({ Text("Edit tags…") }, { onDismiss(); vm.tool = Tool.Tags(t) })
         }
         extra.forEach { (label, fn) -> DropdownMenuItem({ Text(label) }, { onDismiss(); fn() }) }
     }
@@ -302,6 +304,14 @@ fun PlaylistsTab(vm: MainViewModel, player: PlayerConnection) {
                 Icon(Icons.Filled.Add, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(12.dp))
                 Text("New playlist", color = MaterialTheme.colorScheme.primary)
             }
+            Row(Modifier.fillMaxWidth().clickable { vm.tool = Tool.Import }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("⤓", color = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(16.dp))
+                Text("Import playlist (Spotify CSV, M3U, YouTube…)", color = MaterialTheme.colorScheme.primary)
+            }
+            Row(Modifier.fillMaxWidth().clickable { vm.tool = Tool.SmartEdit(null) }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("✨", color = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(16.dp))
+                Text("New smart playlist", color = MaterialTheme.colorScheme.primary)
+            }
             HorizontalDivider()
         }
         if (vm.playlists.isEmpty()) item {
@@ -321,7 +331,7 @@ fun PlaylistsTab(vm: MainViewModel, player: PlayerConnection) {
         }
         items(vm.smartLists, key = { "s" + it.id }) { p ->
             Column(Modifier.fillMaxWidth().clickable { openSmart = p.id }.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                Text("✨ ${p.name}"); Text("Updates itself · edit the rules in the web interface", style = MaterialTheme.typography.bodySmall,
+                Text("✨ ${p.name}"); Text("Updates itself from its rules", style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             HorizontalDivider()
@@ -336,7 +346,11 @@ private fun SmartDetailScreen(vm: MainViewModel, player: PlayerConnection, id: I
     val d = vm.smartDetail?.takeIf { it.id == id }
     val tracks = d?.tracks ?: emptyList()
     Column(Modifier.fillMaxSize()) {
-        BackTitle("✨ " + (d?.name ?: vm.smartLists.firstOrNull { it.id == id }?.name ?: ""), onBack = onBack)
+        BackTitle("✨ " + (d?.name ?: vm.smartLists.firstOrNull { it.id == id }?.name ?: ""), actions = {
+            if (!vm.localOnly) TextButton(onClick = { vm.tool = Tool.SmartEdit(id) }) { Text("Edit") }
+        }, onBack = onBack)
+        // deleted in the editor -> leave
+        LaunchedEffect(vm.smartLists) { if (vm.smartLists.none { it.id == id }) onBack() }
         TrackList(vm, tracks, player, header = {
             if (tracks.isNotEmpty()) PlayAllRow(onPlay = { vm.play(player, tracks, 0) }, onShuffle = { vm.play(player, tracks.shuffled(), 0) },
                 onDownload = { vm.download(tracks) }, onQueue = { vm.addToQueue(player, tracks) })

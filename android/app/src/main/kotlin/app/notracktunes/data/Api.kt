@@ -49,7 +49,9 @@ class Api(val base: HttpUrl, private val http: OkHttpClient) {
                             }
                         throw ApiException(msg, resp.code)
                     }
-                    if (T::class == Unit::class) Unit as T else json.decodeFromString<T>(text)
+                    if (T::class == Unit::class) Unit as T
+                    else if (text.isBlank() && T::class == kotlinx.serialization.json.JsonElement::class) kotlinx.serialization.json.JsonNull as T
+                    else json.decodeFromString<T>(text)
                 }
             } catch (e: ApiException) {
                 throw e
@@ -70,6 +72,10 @@ class Api(val base: HttpUrl, private val http: OkHttpClient) {
         }
 
     suspend fun status(): Status = call("GET", "api/status")
+    /** Untyped access for the tool screens (downloads, tagging, duplicates, import, smart editor). */
+    suspend fun raw(method: String, path: String, body: kotlinx.serialization.json.JsonElement? = null,
+                    query: Map<String, String> = emptyMap()): kotlinx.serialization.json.JsonElement =
+        call(method, path, body?.toString(), query)
     suspend fun stats(): Stats = call("GET", "api/library/stats")
     suspend fun features(): Map<String, Boolean> = call("GET", "api/features")
     suspend fun tracks(q: String? = null, album: String? = null, artist: String? = null, limit: Int = 2000, offset: Int = 0,

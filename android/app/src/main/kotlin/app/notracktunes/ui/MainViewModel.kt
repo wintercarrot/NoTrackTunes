@@ -27,6 +27,13 @@ import kotlinx.coroutines.launch
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as NttApp
     private fun api(): Api? = app.api()
+    /** For the tool screens; throws ApiException with a readable message. */
+    suspend fun raw(method: String, path: String, body: kotlinx.serialization.json.JsonElement? = null,
+                    query: Map<String, String> = emptyMap()): kotlinx.serialization.json.JsonElement =
+        (api() ?: throw ApiException("Not connected to a server")).raw(method, path, body, query)
+    var serverFeatures by mutableStateOf<Map<String, Boolean>>(emptyMap()); private set
+    /** Open tool screen (downloads, tags, duplicates, import, smart editor), shown above the tabs. */
+    var tool by mutableStateOf<Tool?>(null)
 
     /** Offline mode: the phone's own music, no server at all. */
     val localOnly: Boolean get() = app.settings.value?.let { it.localOnly && !it.hasServer } == true
@@ -42,6 +49,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Server has "Lyrics from LRCLIB" turned on. */
     var lyricsOnline by mutableStateOf(false); private set
     fun openSmart(id: Int) = launchSafe { smartDetail = api()?.smart(id) }
+    fun reloadLists() = launchSafe {
+        val a = api() ?: return@launchSafe
+        playlists = a.playlists(); smartLists = try { a.smartPlaylists() } catch (_: ApiException) { emptyList() }
+    }
     var albumTracks by mutableStateOf<List<Track>>(emptyList()); private set
     var artists by mutableStateOf<List<String>>(emptyList()); private set
     var genres by mutableStateOf<List<String>>(emptyList()); private set
@@ -106,7 +117,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         artists = a.artists()
         genres = a.genres()
         serverQueue = a.queue()
-        lyricsOnline = try { a.features()["lyrics_online"] == true } catch (_: ApiException) { false }
+        serverFeatures = try { a.features() } catch (_: ApiException) { emptyMap() }
+        lyricsOnline = serverFeatures["lyrics_online"] == true
     }
 
     // ---- one search for everything (shown above every tab) ----
