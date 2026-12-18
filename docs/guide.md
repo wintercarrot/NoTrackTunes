@@ -182,8 +182,9 @@ copies (`*.sync-conflict-*`) are never added to the library.
 ## Live playback: remote control, handoff, multi-room
 
 Every browser with NoTrackTunes open is a **player**. The **🔊** button in the player bar shows all of them:
-- **Control** another player in real time (play/pause/skip/seek/volume), Spotify-Connect style.
-- **Move playback** to another player. It continues the same track at the same second.
+- **Play on** another device: pick it in the menu (phone: the devices button). What's playing moves along (same song, same
+  second), and songs you start afterwards play there. Same rule everywhere, whether something is playing or not.
+- **Control only:** "🎛 Control …" (phone: the buttons on a device) drives a device without moving anything.
 - **Handoff:** the playback position is saved every few seconds (and synced with sync on).
   Open NoTrackTunes elsewhere and click **⏯ Resume … (from laptop)**.
 - **Multi-room** (`NTT_FEATURE_MULTIROOM=true`): adds a "Multi-room (Snapcast)" player that
@@ -431,6 +432,18 @@ collapsible **Tools** group. Settings has tabs — **General** (music folders, p
 (pairing, linked computers) and **Advanced** (network access, backup, settings file). The app's *More* tab is grouped into
 Server, Tools, Music on this phone, Sound and a folded **Advanced** section.
 
+## Song lists
+
+Click a column header (Title, Artist, Album, Time, Plays, Rating, #) to sort; click again to reverse, a third time for the
+original order (the queue keeps its order). The bar under the list shows how many songs are shown and their total length.
+*Tag history* and *Bulk changes & undo* have a **Clear** button (files and tags stay as they are; only the undo list goes).
+
+## Album covers
+
+Albums without a cover: **🖼 Find missing covers** on the Albums page, or **🖼 Find cover** on an album's page. It needs the
+feature *Find missing covers online* (asks MusicBrainz + Cover Art Archive, saves `cover.jpg` next to the songs). It runs in
+the background, so playback keeps going.
+
 ## Search
 
 One search box finds everything at once — artists, albums, genres, playlists (also smart ones) and songs — in the web UI
@@ -477,8 +490,9 @@ from a song's long-press menu (MusicBrainz lookup incl. genre, or by hand; undo 
 - **macOS:** a native app (Swift): its own window, a ♪ menu in the menu bar, media keys and Now Playing in Control Center.
   It starts the engine if it isn't running and stops it when you quit; closing the window keeps the music playing.
   Build: `desktop/macos/build.sh` (uses an installed `notracktunes`) or `desktop/macos/build.sh --with-engine`
-  (self-contained, ~50 MB). Needs only the Xcode Command Line Tools. The app is ad-hoc signed, not notarized: the first
-  time, right-click → Open.
+  (self-contained, ~50 MB). Needs only the Xcode Command Line Tools. The app is ad-hoc signed, not notarized: if macOS says it
+  is *damaged* or *can't be opened*, run `xattr -dr com.apple.quarantine /Applications/NoTrackTunes.app` once (or System Settings →
+  Privacy & Security → Open Anyway). The download is for Apple Silicon Macs; on an Intel Mac build it yourself.
 - **Windows / Linux:** `notracktunes desktop` opens NoTrackTunes in its own window (install with
   `uv tool install 'notracktunes[desktop]'`). Windows uses the built-in WebView2, Linux uses Qt WebEngine from pip.
   Ready-made downloads for all three systems are built by `.github/workflows/desktop-release.yml` when you push a version tag.

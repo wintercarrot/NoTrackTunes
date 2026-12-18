@@ -37,7 +37,7 @@ on your computer and your phone, and nothing leaves your devices unless you swit
 | Platform | Download | Notes |
 |---|---|---|
 | **Android** 8+ | [NoTrackTunes-Android.apk](https://github.com/wintercarrot/NoTrackTunes/releases/latest/download/NoTrackTunes-Android.apk) | Open the file on your phone and allow installing. Works on its own or with a server. |
-| **macOS** 13+ | [NoTrackTunes-macOS.zip](https://github.com/wintercarrot/NoTrackTunes/releases/latest/download/NoTrackTunes-macOS.zip) | Unzip, move to Applications. First start: right-click → Open (not notarized). |
+| **macOS** 13+ | [NoTrackTunes-macOS.zip](https://github.com/wintercarrot/NoTrackTunes/releases/latest/download/NoTrackTunes-macOS.zip) | Apple Silicon (M1 or newer). Unzip, move to Applications. macOS says *“damaged”* or *“can't be opened”*? That's because it isn't notarized by Apple: run `xattr -dr com.apple.quarantine /Applications/NoTrackTunes.app` in Terminal once, or System Settings → Privacy & Security → **Open Anyway**. |
 | **Windows** 10/11 | [NoTrackTunes-Windows.zip](https://github.com/wintercarrot/NoTrackTunes/releases/latest/download/NoTrackTunes-Windows.zip) | Unzip, run `notracktunes-desktop.exe`. |
 | **Linux** | [NoTrackTunes-Linux.tar.gz](https://github.com/wintercarrot/NoTrackTunes/releases/latest/download/NoTrackTunes-Linux.tar.gz) | Unpack, run `notracktunes-desktop`. |
 | **Server / NAS** | [Docker](docs/docker.md) · [Python](docs/guide.md#quick-start) | `docker pull ghcr.io/wintercarrot/notracktunes` or `uv tool install git+https://github.com/wintercarrot/NoTrackTunes`. |
