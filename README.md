@@ -58,21 +58,23 @@ call is gated behind a feature toggle and listed here:
 | `scrobbling`      | ListenBrainz              | Tracks you listen to (title, artist, album, duration, MB ID) + your token | ✅ |
 | `recommendations` | ListenBrainz              | Your public username only; no listening data | ✅ |
 | `multiroom`       | Your local Snapcast server | Audio stream (local network only) | ✅ |
+| `sonos`           | Your Sonos speakers (local network only) | Control commands + signed, expiring links to single songs; no Sonos account/cloud | ✅ |
+| `podcasts`        | The podcast feeds / episode hosts you add | Feed and episode requests (your IP, like any podcast app) | ✅ |
+| `covers_online`   | MusicBrainz + Cover Art Archive | Album + artist name of albums without a cover, only when you click “Find covers” | ✅ |
 | `sync`            | Your own devices, via Syncthing | Playlists, queue, play counts, device name. Over Syncthing's TLS; no NoTrackTunes server | ✅ |
 
 Scrobbling and recommendations are deliberately separate toggles.
 
 ## Downloads (optional)
 
-```sh
-uv sync --extra downloads        # or: pip install 'notracktunes[downloads]'
-NTT_FEATURE_DOWNLOADS=true NTT_LIBRARY_PATHS=~/Music uv run notracktunes serve
-```
+Works out of the box: yt-dlp and ffmpeg are included (also in the Mac/Windows/Linux apps), nothing else
+to install. Turn on *Downloads* in ⚙ Settings → Features (or `NTT_FEATURE_DOWNLOADS=true`).
 
-A **Downloads** tab appears in the UI. Files land in `download_path` (default:
-your first library folder) as `Artist/Title.ext`, exactly like manually added music.
-Installing [ffmpeg](https://ffmpeg.org/) is recommended: audio is then extracted
-without re-encoding and tags are embedded. Without it, only native `.m4a` streams are used.
+A **Downloads** tab appears in the UI (and *More → Tools → Download music* in the app). Files land in
+`download_path` (default: your first library folder) as `Artist/Title.ext`, exactly like manually added music.
+Audio is extracted without re-encoding and tags are embedded. If YouTube refuses a download (HTTP 403),
+NoTrackTunes retries with other YouTube clients automatically; keep yt-dlp current (`uv tool upgrade notracktunes`
+or a new app version) if it keeps failing.
 
 How downloads are contained:
 - yt-dlp runs as a subprocess with an argv list (no shell), `--ignore-config`, a minimal
@@ -233,7 +235,8 @@ NTT_TLS_CERT=laptop.crt NTT_TLS_KEY=laptop.key uv run notracktunes serve
 | `NTT_SLSKD_DOWNLOADS_DIR`   | `slskd_downloads_dir` | none                |
 | `NTT_SNAPCAST_HOST` / `_PORT` | `snapcast_host` / `snapcast_port` | `127.0.0.1` / `4953` |
 | `NTT_API_TOKEN`             | `api_token`       | none                    |
-| `NTT_FEATURE_<NAME>`        | `[features]`      | all `false` (`downloads`, `tagging`, `scrobbling`, `recommendations`, `sync`, `multiroom`, `uploads`, `lyrics_online`) |
+| `NTT_SONOS_PORT`            | `sonos_port`      | `8413` (stream port for Sonos speakers) |
+| `NTT_FEATURE_<NAME>`        | `[features]`      | `false` (`downloads`, `tagging`, `scrobbling`, `recommendations`, `sync`, `multiroom`, `uploads`, `lyrics_online`, `covers_online`, `podcasts`, `sonos`); `watch_folders` is `true` (local only) |
 
 ## Architecture
 
@@ -255,6 +258,12 @@ src/notracktunes/
   search.py     one search over artists/albums/genres/playlists/songs
   playlist_io.py  playlist import (CSV/M3U/XSPF/text/YouTube) + matching, M3U/CSV export
   stats.py      listening statistics + library health (local only)
+  radio.py      offline radio: "more like this" from your own library
+  watch.py      watch folders (polling, no extra dependency)
+  bulk.py       rename files from tags (+ undo), cover finder
+  chapters.py   audiobook chapters (MP4, ID3 CHAP, Vorbis)
+  podcasts.py   RSS/Atom feeds, OPML import, episode downloads + positions
+  sonos.py      Sonos discovery/control (UPnP) + signed-link stream server
   smart.py      smart-playlist rules -> parameterised SQL
   lyrics.py     .lrc / embedded lyrics, optional LRCLIB fetch
   artwork.py    embedded / folder covers
@@ -283,16 +292,13 @@ equalizer (sections below). Still open:
 - **Crossfade** between songs (the equalizer/sound settings don't have it yet).
 - **iPhone app:** postponed (needs Xcode and an Apple ID).
 
+### Done from the auxiliary ideas
+
+Sleep timer & alarm, home-screen widget, ratings & favourites, offline radio, podcasts & audiobooks, watch folders,
+bulk editing, library health fixes, phone folders, Sonos (sections below).
+
 ### Auxiliary ideas (maybe later)
 
-- **Sleep timer & alarm:** stop after X minutes or at the end of the song; wake up to a playlist.
-- **Android home-screen widget:** recent playlists, covers and controls.
-- **Ratings & favourites:** ❤️ or 1–5 stars, usable in smart playlists, synced between devices.
-- **Offline radio/mixes:** "more like this" from your own library (genre, artist, year, played-together), no internet.
-- **Podcasts & audiobooks:** opt-in RSS podcasts; audiobooks with remembered position, chapters, speed.
-- **Watch folders:** new files appear immediately, no manual rescan.
-- **Bulk editing:** fix artist/genre per album, add covers in bulk (folder image or opt-in Cover Art Archive), rename files from tags with preview + undo.
-- **Library health:** broken files, missing covers, inconsistent artist spellings, low-bitrate copies, one-click fixes.
 - **Transcoding for the phone:** download as smaller Opus/AAC to save space; originals stay lossless.
 - **More playback targets:** Chromecast/Google Cast, DLNA/UPnP and AirPlay speakers in the device picker.
 - **Guest/party mode:** friends scan a QR code and may only add songs to the queue; the link expires.
@@ -300,6 +306,7 @@ equalizer (sections below). Still open:
 - **Automatic encrypted backups:** on a schedule, e.g. weekly to a USB drive.
 - **Update notice:** opt-in, off by default; only asks GitHub/F-Droid.
 - **Accessibility & languages:** screen-reader labels, larger text, translations (German first).
+- **Widget with recent playlists**, podcast downloads to the phone, crossfade, bulk editing on the phone.
 
 ## License
 
@@ -483,3 +490,73 @@ Link two computers running NoTrackTunes (e.g. laptop and desktop) to play each o
 The connection is encrypted and pinned to that computer's certificate (checked before the token is sent). For both
 directions, link each computer to the other. Unlinking keeps the songs already copied; removing the pairing on the
 other computer locks this link out. Your phone streams from your server as before (pair it by QR).
+
+## Ratings & favourites
+
+♡ and ☆☆☆☆☆ next to every song in the web UI, ♡ / ☆ Rate in the app's player and in a song's long-press menu.
+**❤ Favourites** is in the web sidebar and the app's Playlists tab. Smart playlists can use *rating* and *loved*
+(e.g. "rating at least 4"). With sync on, ratings follow you to your other devices (newest change wins).
+
+## Offline radio
+
+*📻 Start radio* on any song, *Artist radio* / *Genre radio* on an artist or genre, *Favourites mix*: a mix of similar
+songs from **your own library** — same artist, genre and era, songs you usually play together, your favourites and
+ratings — with some variety and no artist repeated too often. It keeps going: more songs are added as it plays.
+Works without internet, and in the app even without a server (offline mode).
+
+## Sleep timer & alarm
+
+- **Sleep timer:** 🌙 in the web player bar or the app's big player: stop in 15–90 minutes (fading out over the last
+  30 seconds) or at the end of the current song.
+- **Wake up to music (app):** *More → Sleep & alarm*: a time, every day or once, and what to play (favourites,
+  a playlist, a smart playlist or shuffle). It starts quietly and gets louder over a minute, with a screen over the lock
+  screen (I'm awake / Snooze 10 minutes / Stop). If the server can't be reached it plays your downloaded songs or the
+  phone's own music. Shown in the status bar like any alarm.
+
+## Home-screen widget (Android)
+
+Long-press your home screen → *Widgets* → NoTrackTunes: cover, title and previous / play-pause / next. Play also
+works when the app isn't running (it continues your last queue, like the Play button on headphones).
+
+## Podcasts & audiobooks
+
+- **Podcasts** (feature `podcasts`, off by default): *🎙 Podcasts* in the sidebar / the app's Playlists tab. Paste a
+  feed (RSS) link or import an OPML file from your old podcast app. Feeds are checked every 6 hours; episodes are
+  downloaded to the server (optionally the newest one automatically) — not into your music folders — and remember
+  where you stopped, on every device. Only public internet hosts are contacted.
+- **Audiobooks and long mixes:** every file longer than 20 minutes remembers its position (on the phone and the
+  server, so you can switch devices). *Continue listening* lists them. Chapters (M4B/MP4, MP3 CHAP, Vorbis) show up as
+  📖 in the web player. Playback speed: 🎚 Equalizer & sound.
+
+## Watch folders
+
+On by default (no network involved): new, changed or removed songs in your music folders show up within seconds,
+in the web UI and the app, without *Rescan library*. On the phone, music copied to any folder appears by itself too.
+
+## Bulk editing & library health
+
+- **Select songs** with the boxes in the web song list (Shift-click for a range, or the box in the header for all) →
+  rate, favourite, add to queue / playlist, **Edit tags…** (artist, album artist, album, genre, year for all of them) or
+  **Rename files…** from their tags with a pattern like `{albumartist}/{album}/{track:02} {title}` and a live preview.
+  Renames stay inside your music folder, never overwrite anything and move `.lrc` lyrics along.
+- **Undo:** *Tools → Bulk changes & undo* reverts a whole tag edit or rename batch.
+- **Library health** (Insights → Your library): one click picks the right spelling of an artist ("Beatles" vs
+  "The Beatles"), *Find missing covers online* (feature `covers_online`: MusicBrainz + Cover Art Archive, saved as
+  `cover.jpg` next to the songs), files that can't be read, missing tags, low-bitrate songs.
+
+## Phone folders
+
+The app shows the music from **every folder** on the phone (internal storage and SD card), like a local music player:
+*Library → Folders* lists them (and your server's folders), with songs per folder. Long-press a folder to hide it;
+*More → Music folders on this phone* has the hidden folders, "include all audio" (recordings, podcasts, audiobooks
+that Android doesn't count as music), "skip short files" and a rescan.
+
+## Sonos
+
+Turn on *Sonos speakers* in ⚙ Settings → Features. Your Sonos rooms (and groups) then appear under **Speakers** in the
+🔊 menu (web) and *Devices* (app): pick one and play, pause, skip, seek and change the volume from NoTrackTunes; what
+you start in the Sonos app takes over as usual. It all stays on your home network: Sonos fetches each song from a
+small stream server on port 8413 (`sonos_port`) that only serves single songs through secret, expiring links (formats
+Sonos can't play are converted to FLAC on the fly). The computer running NoTrackTunes and the speakers must be on the
+same network, and a firewall must allow port 8413.
+
