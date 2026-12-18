@@ -55,6 +55,8 @@ import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.RepeatOne
+import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -390,12 +392,21 @@ fun PlayerScreen(player: PlayerConnection, vm: MainViewModel, onClose: () -> Uni
             Text(fmt(player.duration), style = MaterialTheme.typography.bodySmall)
         }
         Spacer(Modifier.height(16.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            val on = MaterialTheme.colorScheme.primary; val off = MaterialTheme.colorScheme.onSurfaceVariant
+            IconButton(onClick = { player.toggleShuffle() }) {
+                Icon(Icons.Filled.Shuffle, if (player.shuffle) "Shuffle on" else "Shuffle off", tint = if (player.shuffle) on else off)
+            }
             IconButton(onClick = { c?.seekToPrevious() }) { Icon(Icons.Filled.SkipPrevious, "Previous", Modifier.size(36.dp)) }
             FilledIconButton(onClick = { c?.let { if (it.isPlaying) it.pause() else it.play() } }, Modifier.size(72.dp)) {
                 Icon(if (player.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, "Play/pause", Modifier.size(40.dp))
             }
             IconButton(onClick = { c?.seekToNextMediaItem() }) { Icon(Icons.Filled.SkipNext, "Next", Modifier.size(36.dp)) }
+            IconButton(onClick = { player.cycleRepeat() }) {
+                Icon(if (player.repeat == androidx.media3.common.Player.REPEAT_MODE_ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
+                    when (player.repeat) { androidx.media3.common.Player.REPEAT_MODE_ALL -> "Repeat all"; androidx.media3.common.Player.REPEAT_MODE_ONE -> "Repeat this song"; else -> "Repeat off" },
+                    tint = if (player.repeat != androidx.media3.common.Player.REPEAT_MODE_OFF) on else off)
+            }
         }
         Spacer(Modifier.height(16.dp))
         val volume = rememberSystemVolume()

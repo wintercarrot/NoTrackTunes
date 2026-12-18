@@ -95,7 +95,8 @@ object LocalLibrary {
 
     fun albums(tracks: List<Track>): List<Album> = tracks.filter { it.album != null }
         .groupBy { it.album!! }
-        .map { (name, ts) -> Album(name, ts.firstNotNullOfOrNull { it.artist }, ts.firstNotNullOfOrNull { it.year }, ts.size) }
+        .map { (name, ts) -> Album(name, ts.firstNotNullOfOrNull { it.artist }, ts.firstNotNullOfOrNull { it.year }, ts.size,
+            ts.maxOf { it.id }, ts.firstNotNullOfOrNull { it.localUri }) }
         .sortedBy { it.album.lowercase() }
 
     fun search(tracks: List<Track>, q: String): List<Track> {

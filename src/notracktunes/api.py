@@ -555,7 +555,7 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
     @app.get("/api/albums", dependencies=auth)
     def albums(artist: str | None = None, sort: str | None = None, limit: int = 5000):
         sql = ("SELECT album, COALESCE(albumartist, artist) AS artist, MIN(year) AS year, COUNT(*) AS tracks, "
-               "SUM(duration) AS duration, MIN(genre) AS genre, MIN(id) AS first_id "
+               "SUM(duration) AS duration, MIN(genre) AS genre, MIN(id) AS first_id, MAX(id) AS last_id "
                "FROM tracks WHERE album IS NOT NULL")
         params: tuple = ()
         if artist is not None:

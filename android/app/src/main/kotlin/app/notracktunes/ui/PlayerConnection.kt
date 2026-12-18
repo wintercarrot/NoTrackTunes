@@ -33,6 +33,8 @@ class PlayerConnection(context: Context) {
     var position by mutableLongStateOf(0L); private set
     var duration by mutableLongStateOf(0L); private set
     var error by mutableStateOf<String?>(null); private set
+    var shuffle by mutableStateOf(false); private set
+    var repeat by mutableIntStateOf(Player.REPEAT_MODE_OFF); private set
 
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) = refresh(player)
@@ -62,6 +64,16 @@ class PlayerConnection(context: Context) {
         position = p.currentPosition.coerceAtLeast(0)
         duration = p.duration.takeIf { it > 0 } ?: 0
         if (p.isPlaying) error = null
+        shuffle = p.shuffleModeEnabled; repeat = p.repeatMode
+    }
+
+    fun toggleShuffle() { controller?.let { it.shuffleModeEnabled = !it.shuffleModeEnabled; refresh(it) } }
+    /** Off → whole queue → this song → off. */
+    fun cycleRepeat() {
+        controller?.let {
+            it.repeatMode = when (it.repeatMode) { Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL; Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE; else -> Player.REPEAT_MODE_OFF }
+            refresh(it)
+        }
     }
 
     fun play(tracks: List<Track>, startIndex: Int, startMs: Long = 0, autoplay: Boolean = true) {

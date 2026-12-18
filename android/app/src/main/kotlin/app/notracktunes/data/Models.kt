@@ -65,7 +65,11 @@ data class SmartDetail(val id: Int, val name: String, val tracks: List<Track> = 
 data class PlaylistDetail(val id: Int, val name: String, val tracks: List<Track> = emptyList())
 
 @Serializable
-data class Album(val album: String, val artist: String? = null, val year: Int? = null, val tracks: Int = 0)
+data class Album(val album: String, val artist: String? = null, val year: Int? = null, val tracks: Int = 0,
+                 /** Newest song of the album (for "Recently added"). */
+                 @SerialName("last_id") val lastId: Int? = null,
+                 /** A phone file of this album (its embedded cover is shown). */
+                 @kotlinx.serialization.Transient val localUri: String? = null)
 
 @Serializable
 data class Status(val version: String, @SerialName("auth_required") val authRequired: Boolean)

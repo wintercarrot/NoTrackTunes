@@ -5,6 +5,11 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import app.notracktunes.data.Album
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -83,6 +88,7 @@ private fun TrackMenu(vm: MainViewModel, player: PlayerConnection, t: Track, exp
     var rating by remember { mutableStateOf(false) }
     if (pickPlaylist) AddToPlaylistDialog(vm, listOf(t)) { pickPlaylist = false }
     if (rating) RatingDialog(t.title ?: "Song", t.rating, { rating = false }) { vm.rate(t, rating = it) }
+    val fileActions = phoneFileActions(vm, t)
     DropdownMenu(expanded, onDismiss) {
         DropdownMenuItem({ Text("Play next") }, { onDismiss(); vm.playNext(player, t) })
         DropdownMenuItem({ Text("Add to queue") }, { onDismiss(); vm.addToQueue(player, listOf(t)) })
@@ -99,6 +105,7 @@ private fun TrackMenu(vm: MainViewModel, player: PlayerConnection, t: Track, exp
                 DropdownMenuItem({ Text("Edit tags…") }, { onDismiss(); vm.tool = Tool.Tags(t) })
         }
         extra.forEach { (label, fn) -> DropdownMenuItem({ Text(label) }, { onDismiss(); fn() }) }
+        fileActions.forEach { (label, fn) -> DropdownMenuItem({ Text(label) }, { onDismiss(); fn() }) }
     }
 }
 
@@ -215,12 +222,26 @@ fun LibraryTab(vm: MainViewModel, player: PlayerConnection) {
     }
     val opened = openArtist ?: openGenre
     if (opened != null) {
-        BackHandler { openArtist = null; openGenre = null }
+        var onlyAlbum by remember(opened) { mutableStateOf<String?>(null) }
+        BackHandler { if (onlyAlbum != null) onlyAlbum = null else { openArtist = null; openGenre = null } }
         LaunchedEffect(openArtist, openGenre) { openArtist?.let { vm.openArtist(it) } ?: openGenre?.let { vm.openGenre(it) } }
-        val list = vm.browseTracks
+        val all = vm.browseTracks
+        val list = remember(all, onlyAlbum) { onlyAlbum?.let { a -> all.filter { it.album == a } } ?: all }
+        val artistAlbums = remember(all, openArtist) {
+            if (openArtist == null) emptyList() else vm.albums.filter { a -> all.any { it.album == a.album } }.sortedBy { it.year ?: 0 }
+        }
         TrackList(vm, list, player, header = {
             Column {
                 BackTitle(opened) { openArtist = null; openGenre = null }
+                if (artistAlbums.size > 1) LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(artistAlbums, key = { it.album }) { a ->
+                        Column(Modifier.width(110.dp).clickable { onlyAlbum = if (onlyAlbum == a.album) null else a.album }) {
+                            Cover(a.localUri ?: vm.albumCoverUrl(a.album, a.artist), Modifier.size(110.dp))
+                            Text((if (onlyAlbum == a.album) "✓ " else "") + a.album, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
                 if (list.isNotEmpty()) PlayAllRow({ vm.play(player, list, 0) }, { vm.shuffle(player, list) },
                     if (vm.localOnly) null else ({ vm.download(list) }), { vm.addToQueue(player, list) })
                 if (list.isNotEmpty()) TextButton(onClick = { vm.startRadio(player, artist = openArtist, genre = openGenre) },
@@ -229,15 +250,23 @@ fun LibraryTab(vm: MainViewModel, player: PlayerConnection) {
         }) { i -> vm.play(player, list, i) }
         return
     }
+    val ctx = LocalContext.current
+    var songSort by remember { mutableStateOf(SortPrefs.songs(ctx)) }
+    var songDesc by remember { mutableStateOf(SortPrefs.desc(ctx, "songs")) }
+    val songs = remember(vm.tracks, songSort, songDesc) { sortSongs(vm.tracks, songSort, songDesc) }
     val chips: @Composable () -> Unit = {
-        Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Browse.entries.filter { it != Browse.Genres || vm.genres.isNotEmpty() }.forEach { b ->
-                FilterChip(selected = mode == b, onClick = { mode = b }, label = { Text(b.label) })
+        Row(Modifier.padding(start = 16.dp, end = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Browse.entries.filter { it != Browse.Genres || vm.genres.isNotEmpty() }.forEach { b ->
+                    FilterChip(selected = mode == b, onClick = { mode = b }, label = { Text(b.label) })
+                }
             }
+            if (mode == Browse.Songs) SortButton(SongSort.entries.map { it to it.label }, songSort, songDesc,
+                { songSort = it; SortPrefs.set(ctx, "songs", it.name) }, { songDesc = !songDesc; SortPrefs.setBool(ctx, "songs.desc", songDesc) })
         }
     }
     when (mode) {
-        Browse.Songs -> TrackList(vm, vm.tracks, player, header = {
+        Browse.Songs -> TrackList(vm, songs, player, header = {
             Column {
                 if (vm.localOnly) MusicPermission(vm)
                 Spacer(Modifier.height(4.dp))
@@ -247,9 +276,9 @@ fun LibraryTab(vm: MainViewModel, player: PlayerConnection) {
                         Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
                 }
                 if (vm.loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 4.dp))
-                if (vm.tracks.isNotEmpty()) PlayAllRow({ vm.play(player, vm.tracks, 0) }, { vm.shuffle(player, vm.tracks) })
+                if (songs.isNotEmpty()) PlayAllRow({ vm.play(player, songs, 0) }, { vm.shuffle(player, songs) })
             }
-        }) { i -> vm.play(player, vm.tracks, i) }
+        }) { i -> vm.play(player, songs, i) }
         Browse.Folders -> {
             LaunchedEffect(Unit) { vm.loadFolders() }
             var menuFor by remember { mutableStateOf<String?>(null) }
@@ -325,15 +354,32 @@ fun AlbumsTab(vm: MainViewModel, player: PlayerConnection) {
         }) { i -> vm.play(player, vm.albumTracks, i) }
         return
     }
+    val ctx = LocalContext.current
+    var sort by remember { mutableStateOf(SortPrefs.albums(ctx)) }
+    var desc by remember { mutableStateOf(SortPrefs.desc(ctx, "albums")) }
+    var grid by remember { mutableStateOf(SortPrefs.albumGrid(ctx)) }
+    val albums = remember(vm.albums, sort, desc) { sortAlbums(vm.albums, sort, desc) }
+    val cover = { a: Album -> a.localUri ?: vm.albumCoverUrl(a.album, a.artist) }
+    val header: @Composable () -> Unit = {
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("${albums.size} albums", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            SortButton(AlbumSort.entries.map { it to it.label }, sort, desc,
+                { sort = it; SortPrefs.set(ctx, "albums", it.name) }, { desc = !desc; SortPrefs.setBool(ctx, "albums.desc", desc) },
+                listOf((if (grid) "Show as list" else "Show as grid") to { grid = !grid; SortPrefs.setBool(ctx, "album_grid", grid) }))
+        }
+    }
+    if (grid) { AlbumGrid(albums, cover, header) { open = it.album }; return }
     LazyColumn(Modifier.fillMaxSize()) {
-        items(vm.albums, key = { "${it.album}-${it.artist}" }) { a ->
+        item { header() }
+        items(albums, key = { "${it.album}-${it.artist}" }) { a ->
             Row(Modifier.fillMaxWidth().clickable { open = a.album }.padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                Cover(vm.albumCoverUrl(a.album, a.artist), Modifier.size(56.dp))
+                Cover(cover(a), Modifier.size(56.dp))
                 Spacer(Modifier.width(12.dp))
                 Column {
                     Text(a.album, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(listOfNotNull(a.artist, a.year?.toString(), "${a.tracks} tracks").joinToString(" · "),
+                    Text(listOfNotNull(a.artist, a.year?.toString()?.take(4), "${a.tracks} tracks").joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }

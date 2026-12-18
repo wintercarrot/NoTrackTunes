@@ -46,6 +46,7 @@ object CoverCache {
     suspend fun load(app: NttApp, url: String): Bitmap? {
         cache.get(url)?.let { return it as? Bitmap }
         val bmp = withContext(Dispatchers.IO) {
+            if (url.startsWith("content://")) return@withContext phoneArt(app, android.net.Uri.parse(url))
             runCatching {
                 app.http.newCall(Request.Builder().url(url).build()).execute().use { r ->
                     if (!r.isSuccessful) null else r.body.bytes().takeIf { it.size <= 10 * 1024 * 1024 }?.let { decode(it) }
@@ -56,6 +57,14 @@ object CoverCache {
         return bmp
     }
 }
+
+/** Embedded cover of a file on the phone (Android's own thumbnail, or read from the file). */
+private fun phoneArt(app: NttApp, uri: android.net.Uri): Bitmap? = runCatching {
+    if (android.os.Build.VERSION.SDK_INT >= 29) app.contentResolver.loadThumbnail(uri, android.util.Size(512, 512), null)
+    else android.media.MediaMetadataRetriever().run {
+        try { setDataSource(app, uri); embeddedPicture?.let { CoverCache.decode(it, 512) } } finally { release() }
+    }
+}.getOrNull()
 
 /** Cover from a URL (server) or raw bytes (embedded in a phone file), with a placeholder. */
 @Composable

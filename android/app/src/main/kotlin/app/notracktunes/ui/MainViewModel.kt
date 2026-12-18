@@ -203,8 +203,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         phoneChangeJob?.cancel()
         phoneChangeJob = viewModelScope.launch {
             delay(3000)
-            if (localOnly) refreshAll()
+            if (localOnly) refreshAll().join()
             if (phoneFolders.isNotEmpty()) loadFolders()
+            if (searchText.isNotBlank()) globalSearch(searchText)   // search results showed the old files
         }
     }
 
