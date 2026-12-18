@@ -253,6 +253,8 @@ src/notracktunes/
   downloads.py  job queue: stage -> validate -> move into library -> index
   providers/    pluggable download providers (base.py, ytdlp.py, slskd.py)
   search.py     one search over artists/albums/genres/playlists/songs
+  playlist_io.py  playlist import (CSV/M3U/XSPF/text/YouTube) + matching, M3U/CSV export
+  stats.py      listening statistics + library health (local only)
   smart.py      smart-playlist rules -> parameterised SQL
   lyrics.py     .lrc / embedded lyrics, optional LRCLIB fetch
   artwork.py    embedded / folder covers
@@ -275,21 +277,10 @@ uv run pytest
 
 ## Roadmap
 
-Done: everything above. Next ideas (not started):
+Done: everything above, including the cleaner UI, playlist import/export, tools on the phone, insights and the
+equalizer (sections below). Still open:
 
-- **Cleaner UI:** a simpler Settings page (basic vs. advanced, rarely used things like tokens, TLS, Snapcast,
-  Syncthing and linked devices tucked away), fewer buttons in plain view, a tidier web sidebar and app "More" tab.
-- **Playlist import from other services:** bring playlists over from Spotify, YouTube Music, Apple Music, Deezer etc.
-  (via their export files / public playlist links, or CSV/M3U/XSPF), match the songs against your library, and
-  optionally queue the missing ones for download. Export to M3U/CSV as well.
-- **Downloads and tools on the phone:** search and start downloads, Soulseek, tag editing (MusicBrainz, genre),
-  duplicates and smart-playlist editing natively in the app instead of only in the web UI.
-- **Statistics and insights:** top artists/albums/songs/genres per week/month/year, listening time, streaks,
-  listening by hour/weekday, "rediscover" forgotten favourites, library stats (formats, bitrates, missing tags/covers)
-  — all computed locally from your own play history, nothing sent anywhere.
-- **Equalizer and sound settings:** graphic EQ with presets (per device / per output like headphones vs. speaker),
-  bass/treble, crossfade, playback speed, mono, volume leveling options; in the app (Android audio effects) and the
-  web/desktop player (Web Audio).
+- **Crossfade** between songs (the equalizer/sound settings don't have it yet).
 - **iPhone app:** postponed (needs Xcode and an Apple ID).
 
 ### Auxiliary ideas (maybe later)
@@ -420,11 +411,53 @@ slot and lossless files; finished files are checked like every other download be
 **Privacy:** Soulseek is peer-to-peer — other users can see your Soulseek name, your IP address (unless slskd runs behind
 a VPN), and what you search for and download. NoTrackTunes itself only talks to your slskd.
 
+## Layout
+
+The web sidebar shows the everyday views; *Duplicates, Downloads, Tag history, Sync* and *Rescan* sit under the
+collapsible **Tools** group. Settings has tabs — **General** (music folders, playback), **Features**, **Phones & computers**
+(pairing, linked computers) and **Advanced** (network access, backup, settings file). The app's *More* tab is grouped into
+Server, Tools, Music on this phone, Sound and a folded **Advanced** section.
+
 ## Search
 
 One search box finds everything at once — artists, albums, genres, playlists (also smart ones) and songs — in the web UI
 (except on the Settings page) and on the Library, Albums and Playlists tabs in the app. Case and accents don't matter ("beyonce" finds "Beyoncé"), every word must match somewhere
 ("radiohead ok" finds the album *OK Computer*), and the best matches come first. In the app it also works offline.
+
+## Playlist import & export
+
+**⤓** next to *Playlists* in the web UI (or *Playlists → Import playlist* / *More → Tools* in the app):
+
+- **Files:** CSV (Spotify via [exportify.net](https://exportify.net), TuneMyMusic, Soundiiz, Apple Music or Deezer
+  exports — any CSV with a title and artist column), M3U/M3U8, XSPF, or a text file with “Artist - Title” per line.
+  Files are read on your computer only.
+- **Links:** public YouTube / YouTube Music playlists (needs the Downloads feature; yt-dlp asks YouTube for the song list).
+  Spotify/Apple Music/Deezer links can't be read without their accounts/APIs — export them as CSV instead.
+- You see which songs were found in your library (by path, artist + title, or a unique title with a similar length)
+  before the playlist is created. Missing songs are remembered with the playlist: **Look again** later, or let
+  NoTrackTunes **download the missing ones** (best match on YouTube / Soulseek); they're put in the right place when done.
+- **Export** any playlist as M3U (works in most players) or CSV (for importing elsewhere).
+
+## Insights
+
+**Insights** in the sidebar (app: *More → Tools → Insights*). Everything is calculated locally from your play history:
+top artists, songs, albums and genres for 7/30 days, a year or all time, listening time, day streaks, when you listen
+(hour / weekday), plays per day, and **Rediscover** — songs you played a lot but not in the last 3 months.
+*Your library* shows formats, quality (lossless / bitrate), genres, songs added per month and library health:
+missing tags, albums without a cover, low-bitrate files and the same artist spelled differently.
+
+## Equalizer & sound
+
+🎚 in the web player bar, *More → Sound → Equalizer & sound* in the app: 10-band equalizer with presets (Rock, Pop,
+Jazz, Classical, Vocal, Podcast…), bass boost, volume boost, playback speed and mono. The app keeps **separate settings
+for the phone speaker, headphones and Bluetooth** and switches automatically; in the browser/desktop app they're per
+browser. Mono applies from the next song in the app. All of it is local; volume leveling (ReplayGain) stays separate.
+
+## Tools on the phone
+
+*More → Tools* in the app: download music (YouTube / Soulseek, when Downloads is on), import playlists, new/edit smart
+playlists (also *Edit* on a smart playlist), find duplicates (trash the extra copies, restorable), and **Edit tags**
+from a song's long-press menu (MusicBrainz lookup incl. genre, or by hand; undo in the web UI's Tag history).
 
 ## Desktop apps
 

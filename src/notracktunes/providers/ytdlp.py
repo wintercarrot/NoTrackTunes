@@ -105,7 +105,7 @@ class YtDlpProvider(DownloadProvider):
         lid = (parse_qs(u.query).get("list") or [""])[0]
         if not re.fullmatch(r"[A-Za-z0-9_-]{10,64}", lid):
             raise ProviderError("That link has no playlist id (…?list=…)")
-        proc = self._exec(["--flat-playlist", "--dump-single-json", "--playlist-end", str(limit), "--",
+        proc = self._exec(["--flat-playlist", "--dump-single-json", "--playlist-items", f"1:{int(limit)}", "--",
                            f"https://www.youtube.com/playlist?list={lid}"], timeout=SEARCH_TIMEOUT * 3, playlist=True)
         try:
             data = json.loads(proc.stdout)

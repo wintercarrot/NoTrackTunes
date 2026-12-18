@@ -156,3 +156,24 @@ def test_download_api_end_to_end(tmp_path):
         assert job["status"] == "done"
         assert [t["title"] for t in c.get("/api/tracks").json()] == ["Tune song"]
         assert c.post("/api/downloads", json={**r, "provider": "nope"}).status_code == 422
+
+
+def test_ytdlp_playlist_argv_and_url_checks():
+    from notracktunes.providers.ytdlp import YtDlpProvider
+    rec = Recorder(json.dumps({"title": "Mix", "entries": [{"id": "abc", "title": "A - B", "channel": "A", "duration": 100}]}))
+    p = YtDlpProvider(runner=rec)
+    p._exec.__func__  # exists
+    import notracktunes.providers.ytdlp as y
+    y_base = y._base_cmd
+    y._base_cmd = lambda: ["yt-dlp"]
+    try:
+        items, name = p.playlist("https://music.youtube.com/playlist?list=PLabcdefghij")
+        argv = rec.calls[0][0]
+        assert name == "Mix" and items[0]["title"] == "A - B" and "--no-playlist" not in argv
+        assert argv[-1] == "https://www.youtube.com/playlist?list=PLabcdefghij" and argv[-2] == "--"
+        for bad in ("http://youtube.com/playlist?list=PLabcdefghij", "https://evil.com/playlist?list=PLabcdefghij",
+                    "https://youtube.com/watch?v=x", "https://youtube.com/playlist?list=--exec"):
+            with pytest.raises(ProviderError):
+                p.playlist(bad)
+    finally:
+        y._base_cmd = y_base
