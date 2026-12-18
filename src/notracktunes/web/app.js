@@ -123,8 +123,11 @@ async function show(view, arg = null) {
           await api(`/playlists/${arg}`, { method: "DELETE" }); loadPlaylists(); show("tracks");
         }
       } }, "Delete playlist"),
+      el("a", { class: "button", href: `/api/playlists/${arg}/export?format=m3u8`, download: "" }, "Export M3U"),
+      el("a", { class: "button", href: `/api/playlists/${arg}/export?format=csv`, download: "" }, "Export CSV"),
     );
     renderTracks(p.tracks, { playlistId: arg });
+    if (p.missing?.length) $("#content").append(missingBox(p, arg));
   }
 }
 
@@ -987,6 +990,65 @@ $("#new-playlist").addEventListener("click", async () => {
   const name = prompt("Playlist name");
   if (name?.trim()) { const p = await api("/playlists", { method: "POST", body: { name } }); await loadPlaylists(); show("playlist", p.id); }
 });
+
+// ---------- playlist import ----------
+function missingBox(p, pid) {
+  const note = el("span", { class: "hint" });
+  return el("section", { class: "missing" },
+    el("h4", { class: "search-h" }, `Not in your library (${p.missing.length})`),
+    el("div", { class: "hint" }, "Songs from the imported playlist that weren't found. They're added automatically at the right spot once they're in your library and you look again."),
+    el("ul", {}, ...p.missing.slice(0, 300).map((m) => el("li", {}, [m.artist, m.title].filter(Boolean).join(" – ")))),
+    el("div", { class: "row" },
+      el("button", { onclick: async () => { const r = await api(`/playlists/${pid}/rematch`, { method: "POST" }); note.textContent = `${r.found} found, ${r.missing} still missing.`; if (r.found) setTimeout(() => show("playlist", pid), 800); } }, "Look again"),
+      ...(state.features.downloads ? [el("button", { onclick: async () => { await api(`/playlists/${pid}/download-missing`, { method: "POST" }); note.textContent = "Searching and downloading… they'll be added when done (see Tools → Downloads)."; } }, "⬇ Download missing")] : []),
+      el("button", { onclick: async () => { await api(`/playlists/${pid}/missing`, { method: "DELETE" }); show("playlist", pid); } }, "Forget them"),
+      note));
+}
+
+function openImport() {
+  const card = $("#tagger-card");
+  const close = () => { $("#tagger").hidden = true; card.replaceChildren(); };
+  const file = el("input", { type: "file", accept: ".csv,.tsv,.m3u,.m3u8,.xspf,.txt" });
+  const url = el("input", { type: "url", placeholder: "https://music.youtube.com/playlist?list=…" });
+  const msg = el("p", { class: "hint" });
+  const result = el("div");
+  const go = el("button", { class: "primary", onclick: async () => {
+    msg.className = "hint"; msg.textContent = "Reading…"; result.replaceChildren();
+    try {
+      const body = file.files[0] ? { filename: file.files[0].name, content: await file.files[0].text() }
+                 : url.value.trim() ? { url: url.value.trim() } : null;
+      if (!body) { msg.textContent = "Choose a file or paste a link."; return; }
+      if (body.content && body.content.length > 5_000_000) throw new Error("File too large (max 5 MB)");
+      showPreview(await api("/playlists/import/preview", { method: "POST", body }));
+      msg.textContent = "";
+    } catch (e) { msg.className = "error"; msg.textContent = e.message; }
+  } }, "Read playlist");
+  function showPreview(pv) {
+    const name = el("input", { value: pv.name });
+    const dl = el("input", { type: "checkbox", id: "imp-dl" });
+    const create = el("button", { class: "primary", onclick: async () => {
+      create.disabled = true;
+      try {
+        const r = await api("/playlists/import", { method: "POST", body: { name: name.value.trim() || "Imported", items: pv.items, download_missing: dl.checked } });
+        close(); await loadPlaylists(); show("playlist", r.id);
+      } catch (e) { msg.className = "error"; msg.textContent = e.message; create.disabled = false; }
+    } }, "Create playlist");
+    result.replaceChildren(
+      el("p", {}, el("strong", {}, `${pv.found} of ${pv.items.length} songs found in your library`), pv.missing ? ` · ${pv.missing} missing` : ""),
+      el("label", {}, "Playlist name"), name,
+      ...(pv.missing && state.features.downloads ? [el("div", { class: "toggle" }, dl, el("label", { for: "imp-dl" }, `Download the ${pv.missing} missing songs (best match on ${"YouTube"}); they're added to the playlist when done`))] : []),
+      el("div", { class: "import-list" }, ...pv.items.slice(0, 500).map((i) => el("div", { class: i.track_id ? "imp ok" : "imp no" },
+        i.track_id ? "✓ " : "✗ ", [i.artist, i.title].filter(Boolean).join(" – ")))),
+      el("div", { class: "row" }, create, el("button", { onclick: close }, "Cancel")));
+  }
+  card.replaceChildren(el("h3", {}, "Import playlist"),
+    el("p", { class: "hint" }, "From a file: CSV (Spotify via exportify.net, TuneMyMusic, Soundiiz, Apple Music or Deezer exports), M3U/M3U8, XSPF or a text file with “Artist - Title” per line. Read only on this computer."),
+    file,
+    ...(state.features.downloads ? [el("p", { class: "hint" }, "Or a public YouTube / YouTube Music playlist link (read with yt-dlp; asks YouTube for the song list):"), url] : []),
+    el("div", { class: "row" }, go, el("button", { onclick: close }, "Close")), msg, result);
+  $("#tagger").hidden = false;
+}
+$("#import-playlist").addEventListener("click", openImport);
 
 async function showSearch(q) {
   const r = await api(`/search?q=${encodeURIComponent(q)}`);

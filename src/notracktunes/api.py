@@ -20,6 +20,8 @@ import ipaddress
 import threading
 import time
 import uuid
+
+from .providers.base import ProviderError
 from contextlib import asynccontextmanager
 from importlib.resources import files
 from pathlib import Path
@@ -62,6 +64,27 @@ SECURITY_HEADERS = {
 
 class PlaylistIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
+
+
+class ImportIn(BaseModel):
+    filename: str | None = Field(default=None, max_length=300)
+    content: str | None = Field(default=None, max_length=6_000_000)
+    url: str | None = Field(default=None, max_length=2000)
+
+
+class ImportItem(BaseModel):
+    title: str = Field(max_length=300)
+    artist: str | None = Field(default=None, max_length=300)
+    album: str | None = Field(default=None, max_length=300)
+    duration: float | None = None
+    track_id: int | None = None
+
+
+class ImportCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    items: list[ImportItem] = Field(max_length=10_000)
+    download_missing: bool = False
+    provider: str | None = Field(default=None, max_length=50)
 
 
 class TrackIds(BaseModel):
@@ -540,7 +563,153 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
         p["tracks"] = [dict(r) for r in db.execute(
             f"SELECT {', '.join('t.' + c.strip() for c in TRACK_COLUMNS.split(','))} FROM playlist_items i "
             "JOIN tracks t ON t.id = i.track_id WHERE i.playlist_id = ? ORDER BY i.position", (pid,))]
+        p["missing"] = [dict(r) for r in db.execute(
+            "SELECT id, artist, title, album, duration FROM playlist_missing WHERE playlist_id = ? ORDER BY id", (pid,))]
         return p
+
+    # ---- import / export ----------------------------------------------------
+    @app.post("/api/playlists/import/preview", dependencies=auth)
+    def import_preview(body: ImportIn):
+        from .playlist_io import ImportError_, parse, preview
+        if body.url:
+            if downloads is None or "ytdlp" not in downloads.providers:
+                raise HTTPException(422, "Playlist links need the Downloads feature (yt-dlp). "
+                                         "For Spotify, Apple Music or Deezer, export the playlist as a CSV file and import that.")
+            try:
+                items, name = downloads.providers["ytdlp"].playlist(body.url)
+            except ProviderError as e:
+                raise HTTPException(422, str(e))
+            items = [{**i, "album": None, "path": None} for i in items]
+        elif body.content is not None:
+            try:
+                items, name = parse(body.filename or "", body.content.encode("utf-8"))
+            except ImportError_ as e:
+                raise HTTPException(422, str(e))
+        else:
+            raise HTTPException(422, "Send a file or a link")
+        if not items:
+            raise HTTPException(422, "No songs found in that playlist")
+        return {"name": name or "Imported", **preview(db, items, roots)}
+
+    @app.post("/api/playlists/import", dependencies=auth, status_code=201)
+    def import_create(body: ImportCreate):
+        known = {r["id"] for r in db.execute("SELECT id FROM tracks")}
+        ids, missing, last = [], [], None
+        for it in body.items:
+            if it.track_id is not None and it.track_id in known:
+                ids.append(it.track_id); last = it.track_id
+            else:
+                missing.append((last, it.artist, it.title, it.album, it.duration))
+        p = create_playlist(PlaylistIn(name=body.name))
+        set_playlist_tracks(p["id"], TrackIds(track_ids=ids))
+        with db.transaction() as conn:
+            conn.executemany("INSERT INTO playlist_missing (playlist_id, after_track, artist, title, album, duration) "
+                             "VALUES (?, ?, ?, ?, ?, ?)", [(p["id"], *m) for m in missing])
+        started = False
+        if body.download_missing and missing:
+            if downloads is None:
+                raise HTTPException(422, "Downloads feature is off")
+            prov = body.provider or next(iter(downloads.providers))
+            threading.Thread(target=_download_missing, args=(p["id"], prov), daemon=True).start()
+            started = True
+        return {**get_playlist(p["id"]), "downloading": started}
+
+    def _rematch(pid: int) -> dict:
+        from .playlist_io import Matcher
+        rows = [dict(r) for r in db.execute("SELECT * FROM playlist_missing WHERE playlist_id = ? ORDER BY id", (pid,))]
+        if not rows:
+            return {"found": 0, "missing": 0}
+        m = Matcher(db, roots)
+        current = [t["id"] for t in get_playlist(pid)["tracks"]]
+        found_ids = []
+        for r in rows:
+            tid = m.match(r)
+            if tid is None or tid in current:
+                if tid is not None:
+                    found_ids.append(r["id"])
+                continue
+            pos = current.index(r["after_track"]) + 1 if r["after_track"] in current else len(current)
+            current.insert(pos, tid)
+            # following missing songs that came after this one go after it
+            db.execute("UPDATE playlist_missing SET after_track = ? WHERE playlist_id = ? AND after_track IS ? AND id > ?",
+                       (tid, pid, r["after_track"], r["id"]))
+            for later in rows:
+                if later["id"] > r["id"] and later["after_track"] == r["after_track"]:
+                    later["after_track"] = tid
+            found_ids.append(r["id"])
+        if found_ids:
+            set_playlist_tracks(pid, TrackIds(track_ids=current))
+            with db.transaction() as conn:
+                conn.executemany("DELETE FROM playlist_missing WHERE id = ?", [(i,) for i in found_ids])
+        return {"found": len(found_ids), "missing": len(rows) - len(found_ids)}
+
+    @app.post("/api/playlists/{pid}/rematch", dependencies=auth)
+    def rematch(pid: int):
+        _get_playlist(pid)
+        return _rematch(pid)
+
+    @app.delete("/api/playlists/{pid}/missing", dependencies=auth, status_code=204)
+    def forget_missing(pid: int):
+        db.execute("DELETE FROM playlist_missing WHERE playlist_id = ?", (pid,))
+
+    @app.post("/api/playlists/{pid}/download-missing", dependencies=auth, status_code=202)
+    def download_missing(pid: int, provider: str | None = None):
+        _get_playlist(pid)
+        if downloads is None:
+            raise HTTPException(422, "Downloads feature is off")
+        threading.Thread(target=_download_missing, args=(pid, provider or next(iter(downloads.providers))), daemon=True).start()
+        return {"ok": True}
+
+    def _download_missing(pid: int, provider: str) -> None:
+        """Search + queue each missing song, wait for the downloads, then match them into the playlist."""
+        from .downloads import DuplicateDownload
+        from .matching import first_artist, guess_artist_title, norm
+        jobs = []
+        for r in db.execute("SELECT artist, title, duration FROM playlist_missing WHERE playlist_id = ?", (pid,)):
+            try:
+                results = downloads.search(provider, f"{r['artist'] or ''} {r['title']}".strip(), 6)
+            except Exception:
+                continue
+            def score(x):
+                a, t = guess_artist_title(x.title, x.artist)
+                s = 2 if norm(t) == norm(r["title"]) else (1 if norm(r["title"]) in norm(x.title) else 0)
+                s += 1 if r["artist"] and first_artist(r["artist"]) in norm(f"{a or ''}{x.title}") else 0
+                if r["duration"] and x.duration:
+                    s += 1 if abs(x.duration - r["duration"]) <= 5 else -1
+                return s
+            good = sorted((x for x in results if score(x) >= 2), key=score, reverse=True)
+            if not good:
+                continue
+            try:
+                jobs.append(downloads.submit(good[0])["id"])
+            except (DuplicateDownload, ProviderError):
+                continue
+        deadline = time.time() + 3 * 3600
+        while jobs and time.time() < deadline:
+            states = [(downloads.get(j) or {}).get("status") for j in jobs]
+            if all(st not in ("queued", "running") for st in states):
+                break
+            time.sleep(5)
+        try:
+            _rematch(pid)
+        except HTTPException:
+            pass  # playlist deleted meanwhile
+
+    @app.get("/api/playlists/{pid}/export", dependencies=auth)
+    def export_playlist(pid: int, format: str = "m3u8"):
+        from .playlist_io import export_csv, export_m3u
+        p = get_playlist(pid)
+        paths = {r["id"]: r["path"] for r in db.execute(
+            "SELECT t.id, t.path FROM playlist_items i JOIN tracks t ON t.id = i.track_id WHERE i.playlist_id = ?", (pid,))}
+        tracks = [{**t, "path": paths.get(t["id"], "")} for t in p["tracks"]]
+        safe = re.sub(r'[^\w\- ]+', "_", p["name"]).strip() or "playlist"
+        if format == "csv":
+            return Response(export_csv(tracks), media_type="text/csv; charset=utf-8",
+                            headers={"Content-Disposition": f'attachment; filename="{safe}.csv"'})
+        if format != "m3u8":
+            raise HTTPException(422, "format must be m3u8 or csv")
+        return Response(export_m3u(p["name"], tracks), media_type="audio/x-mpegurl; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{safe}.m3u8"'})
 
     @app.patch("/api/playlists/{pid}", dependencies=auth)
     def rename_playlist(pid: int, body: PlaylistIn):

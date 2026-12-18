@@ -83,6 +83,10 @@ class Database:
         if "added" not in cols:  # when a song first appeared in the library (for smart playlists)
             self._conn.execute("ALTER TABLE tracks ADD COLUMN added REAL")
             self._conn.execute("UPDATE tracks SET added = unixepoch('subsec')")
+        # Songs of an imported playlist that weren't in the library (yet); re-matched later.
+        self._conn.execute("CREATE TABLE IF NOT EXISTS playlist_missing ("
+                           "id INTEGER PRIMARY KEY, playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE, "
+                           "after_track INTEGER, artist TEXT, title TEXT NOT NULL, album TEXT, duration REAL)")
         self._conn.execute("CREATE TABLE IF NOT EXISTS smart_playlists ("
                            "id INTEGER PRIMARY KEY, name TEXT NOT NULL, rules TEXT NOT NULL)")
         if "plays" not in cols:

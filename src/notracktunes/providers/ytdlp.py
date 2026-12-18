@@ -54,12 +54,12 @@ class YtDlpProvider(DownloadProvider):
     def available(self) -> bool:
         return _base_cmd() is not None
 
-    def _exec(self, args: list[str], timeout: int, cwd: Path | None = None) -> subprocess.CompletedProcess:
+    def _exec(self, args: list[str], timeout: int, cwd: Path | None = None, playlist: bool = False) -> subprocess.CompletedProcess:
         base = _base_cmd()
         if base is None:
             raise ProviderError("yt-dlp is not installed. Install with: pip install 'notracktunes[downloads]'")
         env = {k: os.environ[k] for k in _SAFE_ENV_KEYS if k in os.environ}
-        common = ["--ignore-config", "--no-cache-dir", "--no-warnings", "--no-progress", "--no-playlist"]
+        common = ["--ignore-config", "--no-cache-dir", "--no-warnings", "--no-progress"] + ([] if playlist else ["--no-playlist"])
         try:
             proc = self._run([*base, *common, *args], capture_output=True, text=True, timeout=timeout,
                              env=env, cwd=str(cwd) if cwd else None, shell=False, stdin=subprocess.DEVNULL)
@@ -94,6 +94,31 @@ class YtDlpProvider(DownloadProvider):
                 duration=float(dur) if isinstance(dur, (int, float)) else None,
             ))
         return results
+
+    def playlist(self, url: str, limit: int = 2000) -> tuple[list[dict], str | None]:
+        """Song list of a public YouTube / YouTube Music playlist (titles only, nothing downloaded)."""
+        from urllib.parse import urlparse, parse_qs
+        u = urlparse(url.strip())
+        host = (u.hostname or "").lower()
+        if u.scheme != "https" or host not in ("www.youtube.com", "youtube.com", "music.youtube.com", "m.youtube.com"):
+            raise ProviderError("Only https://(music.)youtube.com playlist links are supported")
+        lid = (parse_qs(u.query).get("list") or [""])[0]
+        if not re.fullmatch(r"[A-Za-z0-9_-]{10,64}", lid):
+            raise ProviderError("That link has no playlist id (…?list=…)")
+        proc = self._exec(["--flat-playlist", "--dump-single-json", "--playlist-end", str(limit), "--",
+                           f"https://www.youtube.com/playlist?list={lid}"], timeout=SEARCH_TIMEOUT * 3, playlist=True)
+        try:
+            data = json.loads(proc.stdout)
+        except json.JSONDecodeError as e:
+            raise ProviderError("Unexpected output from yt-dlp") from e
+        out = []
+        for e in data.get("entries") or []:
+            if not isinstance(e, dict) or not _clean(e.get("title")):
+                continue
+            dur = e.get("duration")
+            out.append({"title": _clean(e.get("title")), "artist": _clean(e.get("channel") or e.get("uploader")),
+                        "duration": float(dur) if isinstance(dur, (int, float)) else None})
+        return out, _clean(data.get("title"), 200)
 
     def download(self, result: SearchResult, dest_dir: Path) -> list[Path]:
         if not _VIDEO_ID.match(result.ref):
