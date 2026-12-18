@@ -409,6 +409,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun connect(url: String, token: String, pin: String? = null): String? {
         Pairing.parse(url)?.let { return connect(it.url, it.token, it.pin) }
         val base = Api.parseBase(url) ?: return "That doesn't look like a server address"
+        if (android.os.Build.VERSION.SDK_INT >= 37 && app.checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK") !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED && base.host.let { h -> h.startsWith("192.168.") || h.startsWith("10.") || h.startsWith("172.") || h.endsWith(".local") })
+            return "Android blocks the home network for this app. Allow it: phone Settings → Apps → NoTrackTunes → Permissions → Nearby devices."
         if (!NetPolicy.cleartextAllowed(base))
             return "Plain http:// only works with an IP address on your home network or VPN (like 192.168.x.x or 10.x.x.x). For other addresses use https://"
         val trust = Pinning.PinnedTrust { pin }

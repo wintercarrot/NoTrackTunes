@@ -548,6 +548,8 @@ fun DevicesDialog(vm: MainViewModel, player: PlayerConnection, onDismiss: () -> 
     val others = players.filter { it.id != me }
     val devices = others.filter { !it.isSpeakers }
     val speakers = others.filter { it.isSpeakers }
+    // One rule everywhere: tapping a device makes it the place where music plays; what's playing now moves along.
+    val pick: (String?) -> Unit = { id -> pickDevice(vm, player, players, me, id) }
     AlertDialog(onDismissRequest = onDismiss, confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
         title = { Text("Devices") },
         text = {
@@ -555,7 +557,7 @@ fun DevicesDialog(vm: MainViewModel, player: PlayerConnection, onDismiss: () -> 
                 item {
                     val context = LocalContext.current
                     Text("This phone", style = MaterialTheme.typography.titleSmall)
-                    Row(Modifier.fillMaxWidth().clickable { vm.target = null }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().clickable { pick(null) }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("📱 ${rememberOutputName()}", fontWeight = if (vm.target == null) FontWeight.SemiBold else FontWeight.Normal)
                             Text(player.title?.let { (if (player.isPlaying) "Playing: " else "Paused: ") + it } ?: "Idle",
@@ -564,13 +566,13 @@ fun DevicesDialog(vm: MainViewModel, player: PlayerConnection, onDismiss: () -> 
                         TextButton(onClick = { openOutputSwitcher(context) }) { Text("Bluetooth…") }
                     }
                     Spacer(Modifier.height(12.dp))
-                    Text("Remote control & play elsewhere", style = MaterialTheme.typography.titleSmall)
-                    Text("Tap a device to control it. While one is selected, songs you tap play there.", style = MaterialTheme.typography.bodySmall,
+                    Text("Play on another device", style = MaterialTheme.typography.titleSmall)
+                    Text("Tap a device to play there: what's playing moves along, and songs you tap play there. The buttons only control it.", style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (me == null) Text("Not connected to the server's live service.", Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.error)
                     else if (devices.isEmpty()) Text("No other devices online. Open NoTrackTunes in a browser or on another phone.", Modifier.padding(top = 8.dp))
                 }
-                items(devices, key = { it.id }) { p -> DeviceRow(vm, player, p, me) }
+                items(devices, key = { it.id }) { p -> DeviceRow(vm, p, pick) }
                 if (speakers.isNotEmpty()) {
                     item {
                         Spacer(Modifier.height(16.dp))
@@ -578,17 +580,17 @@ fun DevicesDialog(vm: MainViewModel, player: PlayerConnection, onDismiss: () -> 
                         Text("Plays in sync on all your speakers.", style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    items(speakers, key = { it.id }) { p -> DeviceRow(vm, player, p, me) }
+                    items(speakers, key = { it.id }) { p -> DeviceRow(vm, p, pick) }
                 }
             }
         })
 }
 
 @Composable
-private fun DeviceRow(vm: MainViewModel, player: PlayerConnection, p: LivePlayer, me: String?) {
+private fun DeviceRow(vm: MainViewModel, p: LivePlayer, pick: (String?) -> Unit) {
     val st = p.state
     val shown = vm.target == p.id
-    Column(Modifier.fillMaxWidth().clickable { vm.target = if (shown) null else p.id }.padding(vertical = 8.dp)) {
+    Column(Modifier.fillMaxWidth().clickable { pick(if (shown) null else p.id) }.padding(vertical = 8.dp)) {
         Text((if (p.isSpeakers) "🏠 " else if (p.kind == "phone") "📱 " else "💻 ") + p.name + if (shown) "  ✓ selected" else "",
             fontWeight = FontWeight.SemiBold, color = if (shown) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
         Text(st.title?.let { (if (st.paused) "Paused: " else "Playing: ") + it } ?: "Idle",
@@ -598,11 +600,20 @@ private fun DeviceRow(vm: MainViewModel, player: PlayerConnection, p: LivePlayer
             IconButton(onClick = { vm.remote(p.id, "toggle") }) { Icon(if (st.paused) Icons.Filled.PlayArrow else Icons.Filled.Pause, "Play/pause") }
             IconButton(onClick = { vm.remote(p.id, "next") }) { Icon(Icons.Filled.SkipNext, "Next") }
             Spacer(Modifier.weight(1f))
-            if (me != null && player.isPlaying) TextButton(onClick = { vm.transfer(me, p.id); vm.target = p.id }) { Text("Play there") }
-            else if (me != null && !st.paused && !p.isSpeakers) TextButton(onClick = { vm.transfer(p.id, me); vm.target = null }) { Text("Play here") }
+            if (!shown) TextButton(onClick = { pick(p.id) }) { Text("Play there") }
         }
         RemoteVolume(vm, p)
     }
+}
+
+/** Make [id] (null = this phone) the playing device; whatever plays on the current one continues there. */
+private fun pickDevice(vm: MainViewModel, player: PlayerConnection, players: List<LivePlayer>, me: String?, id: String?) {
+    val source = vm.target ?: me
+    val dest = id ?: me
+    val playing = if (vm.target == null) player.isPlaying
+        else players.firstOrNull { it.id == vm.target }?.state?.let { !it.paused && it.title != null } == true
+    if (source != null && dest != null && source != dest && playing) vm.transfer(source, dest)
+    vm.target = id
 }
 
 /** Volume of another device; follows its reports, but keeps the dragged value while you're sliding. */

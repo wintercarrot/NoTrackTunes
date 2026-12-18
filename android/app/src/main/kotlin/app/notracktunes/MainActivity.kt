@@ -22,6 +22,8 @@ import app.notracktunes.ui.MainViewModel
 import app.notracktunes.ui.NttTheme
 import app.notracktunes.ui.PlayerConnection
 
+private const val LOCAL_NET = "android.permission.ACCESS_LOCAL_NETWORK"
+
 class MainActivity : ComponentActivity() {
     private val vm: MainViewModel by viewModels()
     private var player: PlayerConnection? = null
@@ -29,9 +31,17 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (Build.VERSION.SDK_INT >= 33) {
-            // For the playback notification (lock screen / notification shade controls).
-            registerForActivityResult(ActivityResultContracts.RequestPermission()) {}.launch(Manifest.permission.POST_NOTIFICATIONS)
+        // Notifications: playback controls on the lock screen / shade (13+).
+        // Local network: Android 17 blocks connections to devices on the home network (the server, Sonos, …)
+        // unless the app has this permission — without it, connecting by address fails.
+        val perms = buildList {
+            if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+            if (Build.VERSION.SDK_INT >= 37) add(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        }.filter { checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }
+        if (perms.isNotEmpty()) {
+            registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
+                if (res[LOCAL_NET] == true) vm.ping()
+            }.launch(perms.toTypedArray())
         }
         val conn = PlayerConnection(this).also { player = it }
         if (app.notracktunes.playback.ReachableService.enabled(this)) app.notracktunes.playback.ReachableService.start(this)

@@ -3,6 +3,8 @@ package app.notracktunes.ui
 /** German texts. Keys are the English UI texts exactly as written in the code. */
 internal object German {
     val words: Map<String, String> = hashMapOf(
+        "Play on another device" to "Auf anderem Gerät abspielen",
+        "Tap a device to play there: what's playing moves along, and songs you tap play there. The buttons only control it." to "Tippe auf ein Gerät, um dort abzuspielen: Was gerade läuft, zieht mit um, und Titel, die du antippst, laufen dort. Die Tasten steuern es nur.",
         "Phone speaker" to "Lautsprecher",
         "Headphones" to "Kopfhörer",
         "USB headset" to "USB-Headset",
@@ -122,6 +124,7 @@ internal object German {
         "Plays next" to "Kommt als Nächstes",
         "Added to queue" to "Zur Warteschlange hinzugefügt",
         "That doesn't look like a server address" to "Das sieht nicht nach einer Serveradresse aus",
+        "Android blocks the home network for this app. Allow it: phone Settings → Apps → NoTrackTunes → Permissions → Nearby devices." to "Android sperrt das Heimnetz für diese App. Erlauben: Einstellungen → Apps → NoTrackTunes → Berechtigungen → Geräte in der Nähe.",
         "This server needs an access token" to "Dieser Server braucht einen Zugangsschlüssel",
         "The server refused the stream (token or file problem)" to "Der Server hat die Wiedergabe abgelehnt (Schlüssel- oder Dateiproblem)",
         "That's not a NoTrackTunes pairing code" to "Das ist kein NoTrackTunes-Kopplungscode",
