@@ -51,7 +51,7 @@ def run_desktop(config_path: Path) -> int:
                 return 1
             time.sleep(0.25)
 
-    url = f"http://127.0.0.1:{cfg.port}/"
+    url = f"http://127.0.0.1:{cfg.port}/?shell=desktop"   # the page says "this computer", uses the app layout
     webview.settings["ALLOW_DOWNLOADS"] = True          # backups
     webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
     webview.create_window("NoTrackTunes", url, width=1200, height=780, min_size=(720, 480), text_select=True)

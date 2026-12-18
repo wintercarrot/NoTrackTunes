@@ -205,3 +205,53 @@ td.rate { white-space: nowrap; }
 .episode.played strong { opacity: 0.6; }
 #actions input[type=url] { min-width: 320px; }
 @media (max-width: 800px) { .podcasts { grid-template-columns: 1fr; } }
+
+/* ---------- album / artist pages (both looks) ---------- */
+.hero { display: flex; gap: 24px; align-items: flex-end; margin: 6px 0 18px; }
+.hero .cover { width: 220px; height: 220px; border-radius: 10px; object-fit: cover; background: var(--row); box-shadow: 0 8px 28px rgba(0,0,0,.35); flex: none; }
+.hero .cover.none { display: block; content: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Crect width='10' height='10' fill='%23333840'/%3E%3Ctext x='5' y='6.8' font-size='5' text-anchor='middle' fill='%23888'%3E%E2%99%AA%3C/text%3E%3C/svg%3E"); }
+.hero-text { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.hero-text small { color: var(--muted); text-transform: uppercase; font-size: 11px; letter-spacing: .06em; }
+.hero-text h2 { margin: 0; font-size: 30px; line-height: 1.15; overflow-wrap: anywhere; }
+.hero-text p { margin: 0; }
+button.link { background: none; padding: 0; color: var(--accent); font-size: 18px; text-align: left; }
+button.primary { background: var(--accent); color: #fff; font-weight: 600; padding: 7px 18px; }
+.tile-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile.round .cover { border-radius: 50%; }
+
+/* ---------- "Music app" look (default in the desktop apps) ---------- */
+body.ml { --accent: #f0566e; grid-template: auto 1fr / 240px 1fr; grid-template-areas: "player player" "side main"; }
+@media (prefers-color-scheme: light) { body.ml { --accent: #e0304e; } }
+body.ml #sidebar { background: color-mix(in srgb, var(--panel) 82%, transparent); border-right: 1px solid var(--row); padding-top: 10px; }
+body.ml #sidebar h1 { display: none; }
+body.ml #sidebar h3 { text-transform: none; font-size: 12px; font-weight: 600; margin: 16px 0 4px 8px; }
+body.ml #sidebar nav button { padding: 5px 10px; border-radius: 7px; }
+body.ml #sidebar nav button.active { background: var(--row); color: var(--text); font-weight: 600; }
+body.ml main { padding: 18px 30px; }
+body.ml header { justify-content: space-between; flex-direction: row-reverse; margin-bottom: 14px; }
+body.ml #search { max-width: 280px; border-radius: 8px; }
+body.ml #view-title { color: var(--text); font-size: 28px; font-weight: 700; }
+body.ml .grid.covers { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 22px 18px; }
+body.ml .grid.covers .tile { background: transparent; padding: 0; }
+body.ml .grid.covers .tile:hover { filter: none; }
+body.ml .grid.covers .tile:hover .cover { filter: brightness(.85); }
+body.ml .grid.covers .tile .cover { box-shadow: 0 4px 14px rgba(0,0,0,.25); border-radius: 8px; }
+body.ml .grid.covers .tile .cover.none { display: block; content: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Crect width='10' height='10' fill='%23333840'/%3E%3Ctext x='5' y='6.8' font-size='5' text-anchor='middle' fill='%23888'%3E%E2%99%AA%3C/text%3E%3C/svg%3E"); }
+body.ml .tile-label { font-weight: 500; }
+body.ml td { border-top: 0; }
+body.ml tbody tr:nth-child(odd) { background: color-mix(in srgb, var(--row) 45%, transparent); }
+body.ml tr.track:hover { background: var(--row); }
+/* player on top: controls left, a centred "display" with cover, title and progress, extras right */
+body.ml #player { border-top: 0; border-bottom: 1px solid var(--row); padding: 8px 18px; gap: 6px 14px;
+  grid-template-columns: auto auto minmax(0, 640px) auto 1fr; justify-content: center;
+  grid-template-areas: "ctl cov np lov out" "ctl cov prog lov out"; }
+body.ml #controls { grid-area: ctl; display: flex; gap: 4px; }
+body.ml #controls button { background: transparent; font-size: 20px; }
+body.ml #np-cover { grid-area: cov; width: 46px; height: 46px; border-radius: 4px; }
+body.ml #now-playing { grid-area: np; align-items: center; text-align: center; background: var(--bg); border-radius: 8px 8px 0 0; padding: 4px 12px 0; min-width: 0; }
+body.ml #progress-wrap { grid-area: prog; background: var(--bg); border-radius: 0 0 8px 8px; padding: 0 12px 4px; }
+body.ml #output-wrap { grid-area: out; display: flex; gap: 6px; align-items: center; justify-self: end; }
+body.ml #np-love { grid-area: lov; align-self: center; }
+body.ml #lyrics { top: 86px; bottom: auto; }
+@media (max-width: 700px) { body.ml { grid-template: auto 1fr / 1fr; grid-template-areas: "player" "main"; } }

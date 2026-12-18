@@ -18,7 +18,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: "21" }
-      - uses: android-actions/setup-android@v3
-      - run: sdkmanager "platforms;android-37.2" "build-tools;37.0.0"
+      # The runner image ships the Android SDK (ANDROID_HOME); just add what this app compiles against.
+      - name: Android SDK packages
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" --install "platforms;android-37.2" "build-tools;37.0.0" "platform-tools"
+      - uses: gradle/actions/setup-gradle@v4
       - working-directory: android
         run: ./gradlew --no-daemon assembleDebug

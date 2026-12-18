@@ -26,6 +26,31 @@ async function api(path, opts = {}) {
   return res.status === 204 ? null : res.json();
 }
 
+// ---------- which app shows this page ----------
+// The Mac app adds "NoTrackTunesMac" to its user agent, the Android app "NoTrackTunesApp";
+// the Windows/Linux window opens the page with ?shell=desktop.
+const SHELL = (() => {
+  const ua = navigator.userAgent;
+  if (/\bNoTrackTunesMac\b/.test(ua)) return "mac";
+  if (/\bNoTrackTunesApp\b/.test(ua)) return "android";
+  const q = new URLSearchParams(location.search).get("shell");
+  if (q === "desktop") sessionStorage.setItem("shell", "desktop");
+  return sessionStorage.getItem("shell") === "desktop" ? "desktop" : "browser";
+})();
+const IN_APP = SHELL === "mac" || SHELL === "desktop";
+const HERE = IN_APP ? "this computer" : SHELL === "android" ? "this phone" : "this browser";
+const Here = HERE[0].toUpperCase() + HERE.slice(1);
+// "Music app" look (big covers, player on top): the default in the desktop apps, a setting in browsers.
+const MUSIC_LOOK = (localStorage.getItem("layout") ?? (IN_APP ? "music" : "classic")) === "music";
+if (MUSIC_LOOK) document.body.classList.add("ml");
+if (IN_APP) document.body.classList.add("desktop-app");
+
+// Menus from the player bar: above it (bar at the bottom) or below it (bar on top, music look).
+function placeAbovePlayer(menu, r) {
+  if (MUSIC_LOOK) menu.style.top = (r.bottom + 6) + "px";
+  else menu.style.bottom = (innerHeight - r.top + 6) + "px";
+}
+
 // ---------- DOM helpers ----------
 function el(tag, props = {}, ...children) {
   const e = document.createElement(tag);
@@ -88,6 +113,13 @@ async function show(view, arg = null) {
     if (!favs.length) content.replaceChildren(el("p", { class: "empty" }, "No favourites yet. Click ♡ next to a song (or in the player) to add it."));
     return;
   }
+  if (view === "album") return showAlbum(arg);
+  if (view === "artist") return showArtist(arg);
+  if (view === "recent") {
+    title.textContent = "Recently added";
+    const albums = await api("/albums?sort=recent&limit=60");
+    return renderTiles(albums.map(albumTileData));
+  }
   if (view === "continue") {
     title.textContent = "Continue listening";
     const list = await api("/resume");
@@ -113,15 +145,11 @@ async function show(view, arg = null) {
   } else if (view === "artists") {
     const artists = await api("/artists");
     title.textContent = `${artists.length} artists`;
-    renderTiles(artists.map((a) => ({ label: a, onclick: () => show("tracks", { artist: a }) })));
+    renderTiles(artists.map((a) => ({ label: a, onclick: () => show("artist", a), round: true })));
   } else if (view === "albums") {
     const albums = await api("/albums");
     title.textContent = `${albums.length} albums`;
-    renderTiles(albums.map((a) => ({
-      label: a.album, sub: [a.artist, a.year].filter(Boolean).join(" · "),
-      cover: `/api/albums/cover?album=${encodeURIComponent(a.album)}${a.artist ? `&artist=${encodeURIComponent(a.artist)}` : ""}`,
-      onclick: () => show("tracks", { album: a.album }),
-    })));
+    renderTiles(albums.map(albumTileData));
   } else if (view === "genres") {
     const genres = await api("/genres");
     title.textContent = `${genres.length} genres`;
@@ -154,9 +182,63 @@ async function show(view, arg = null) {
 function renderTiles(items) {
   const content = $("#content");
   if (!items.length) return content.replaceChildren(el("p", { class: "empty" }, "Nothing here yet."));
-  content.replaceChildren(el("div", { class: "grid" },
-    ...items.map((i) => el("button", { class: "tile", onclick: i.onclick },
-      ...(i.cover ? [coverImg(i.cover)] : []), i.label, el("small", {}, i.sub ?? "")))));
+  content.replaceChildren(tileGrid(items));
+}
+function tileGrid(items) {
+  return el("div", { class: "grid" + (items[0]?.cover ? " covers" : "") },
+    ...items.map((i) => el("button", { class: "tile" + (i.round ? " round" : ""), onclick: i.onclick },
+      ...(i.cover ? [coverImg(i.cover)] : []), el("span", { class: "tile-label" }, i.label), el("small", {}, i.sub ?? ""))));
+}
+const albumCover = (album, artist) => `/api/albums/cover?album=${encodeURIComponent(album)}${artist ? `&artist=${encodeURIComponent(artist)}` : ""}`;
+const albumTileData = (a) => ({
+  label: a.album, sub: [a.artist, yearOf(a.year)].filter(Boolean).join(" · "), cover: albumCover(a.album, a.artist),
+  onclick: () => show("album", { album: a.album, artist: a.artist }),
+});
+const yearOf = (y) => y ? String(y).slice(0, 4) : "";   // some tags hold a date (20210514)
+const shuffled = (ids) => { ids = [...ids]; for (let i = ids.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [ids[i], ids[j]] = [ids[j], ids[i]]; } return ids; };
+const fmtLong = (s) => { const m = Math.round((s || 0) / 60); return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`; };
+
+// Album page: big cover, title, artist, Play / Shuffle, the songs in album order.
+async function showAlbum(arg) {
+  const params = new URLSearchParams({ album: arg.album });
+  let tracks = await api("/tracks?" + params);
+  if (arg.artist) {
+    const mine = tracks.filter((t) => (t.albumartist || t.artist) === arg.artist);
+    if (mine.length) tracks = mine;
+  }
+  $("#view-title").textContent = MUSIC_LOOK ? "" : arg.album;
+  renderTracks(tracks, { noActions: true, albumView: true });
+  const ids = tracks.map((t) => t.id);
+  const years = [...new Set(tracks.map((t) => yearOf(t.year)).filter(Boolean))], genres = [...new Set(tracks.map((t) => t.genre).filter(Boolean))];
+  const head = el("div", { class: "hero" }, coverImg(albumCover(arg.album, arg.artist)),
+    el("div", { class: "hero-text" },
+      el("small", {}, "Album"),
+      el("h2", {}, arg.album),
+      ...(arg.artist ? [el("button", { class: "link", onclick: () => show("artist", arg.artist) }, arg.artist)] : []),
+      el("p", { class: "hint" }, [genres.slice(0, 2).join(", "), years.join("–"), `${tracks.length} songs, ${fmtLong(tracks.reduce((a, t) => a + (t.duration || 0), 0))}`].filter(Boolean).join(" · ")),
+      el("div", { class: "row" },
+        el("button", { class: "primary", onclick: () => setQueue(ids, 0, true) }, "▶ Play"),
+        el("button", { onclick: () => setQueue(shuffled(ids), 0, true) }, "🔀 Shuffle"),
+        ...(ids.length ? [radioButton("Radio", () => api(`/radio?track_id=${ids[0]}`))] : []))));
+  $("#content").prepend(head);
+}
+
+// Artist page: Play / Shuffle / radio, the albums as covers, then all songs.
+async function showArtist(name) {
+  const [albums, tracks] = await Promise.all([api(`/albums?artist=${encodeURIComponent(name)}`), api(`/tracks?artist=${encodeURIComponent(name)}`)]);
+  $("#view-title").textContent = MUSIC_LOOK ? "" : name;
+  renderTracks(tracks, { noActions: true });
+  const ids = tracks.map((t) => t.id);
+  $("#content").prepend(
+    el("div", { class: "hero artist" },
+      el("div", { class: "hero-text" }, el("small", {}, "Artist"), el("h2", {}, name),
+        el("p", { class: "hint" }, `${albums.length} albums · ${tracks.length} songs`),
+        el("div", { class: "row" },
+          el("button", { class: "primary", onclick: () => setQueue(ids, 0, true) }, "▶ Play"),
+          el("button", { onclick: () => setQueue(shuffled(ids), 0, true) }, "🔀 Shuffle"),
+          radioButton("Artist radio", () => api(`/radio?artist=${encodeURIComponent(name)}`))))),
+    ...(albums.length ? [el("h4", {}, "Albums"), tileGrid(albums.map(albumTileData))] : []),
+    el("h4", {}, "Songs"));
 }
 // Cover image that quietly disappears when there is no art.
 function coverImg(src) {
@@ -169,7 +251,7 @@ function renderTracks(tracks, opts = {}) {
   state.list = tracks;
   state.selected.clear();
   const content = $("#content");
-  if (tracks.length) {
+  if (tracks.length && !opts.noActions) {
     $("#actions").prepend(
       el("button", { onclick: () => setQueue(tracks.map((t) => t.id), 0, true) }, "▶ Play all"),
       el("button", { onclick: () => {
@@ -593,6 +675,7 @@ async function showTrash() {
 const live = { ws: null, me: null, players: [], target: null, retry: 1000 };
 const defaultName = () => {
   const ua = navigator.userAgent;
+  if (IN_APP) return `NoTrackTunes on ${/Mac/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : "Linux"}`;
   const browser = /Firefox/.test(ua) ? "Firefox" : /Edg/.test(ua) ? "Edge" : /Chrome/.test(ua) ? "Chrome" : /Safari/.test(ua) ? "Safari" : "Browser";
   const os = /iPhone|iPad/.test(ua) ? "iOS" : /Android/.test(ua) ? "Android" : /Mac/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : /Linux/.test(ua) ? "Linux" : "";
   return `${browser}${os ? " on " + os : ""}`;
@@ -650,7 +733,7 @@ async function handleCommand(c) {
       const q = await api("/queue");  // the queue is shared on the server
       state.queue = q.tracks;
       // Playback was moved *to* this browser: stop showing/controlling the device it came from.
-      if (live.target) { live.target = null; $("#output").classList.remove("remote"); $("#output").textContent = "🔊 This browser"; }
+      if (live.target) { live.target = null; $("#output").classList.remove("remote"); $("#output").textContent = `🔊 ${Here}`; }
       playIndex(c.queue_index, c.position ?? 0, c.autoplay !== false);
       $("#volume").value = userVolume;
       break;
@@ -662,7 +745,7 @@ function renderOutput() {
   const btn = $("#output");
   const target = live.players.find((p) => p.id === live.target);
   btn.classList.toggle("remote", !!target);
-  btn.textContent = target ? `📡 ${target.name}` : "🔊 This browser";
+  btn.textContent = target ? `📡 ${target.name}` : `🔊 ${Here}`;
   if (target) {
     const st = target.state ?? {};
     const pos = (st.position ?? 0) + (!st.paused && st.updated ? Date.now() / 1000 - st.updated : 0);
@@ -696,27 +779,27 @@ $("#output").addEventListener("click", (ev) => {
   };
   const menu = el("div", { class: "menu" },
     el("small", {}, "Remote control: your devices"),
-    item("🔊 This browser", playerName(), backToMe, !live.target),
+    item(`🔊 ${Here}`, playerName(), backToMe, !live.target),
     ...devices.map((p) => item(`${p.kind === "phone" ? "📱" : "📡"} ${p.name}`, describe(p), () => { live.target = p.id; renderOutput(); }, live.target === p.id)),
     ...(devices.length ? [el("hr"), el("small", {}, "Move playback")] : []),
     ...devices.filter(() => !audio.paused).map((p) => item(`→ to ${p.name}`, "continue there at the same position",
       () => { send({ type: "transfer", source: live.me, target: p.id }); live.target = p.id; renderOutput(); })),
-    ...devices.filter((p) => p.state && !p.state.paused).map((p) => item(`← from ${p.name} to here`, "continue in this browser",
+    ...devices.filter((p) => p.state && !p.state.paused).map((p) => item(`← from ${p.name} to here`, `continue on ${HERE}`,
       () => { send({ type: "transfer", source: p.id, target: live.me }); backToMe(); })),
     ...(speakers.length ? [el("hr"), el("small", {}, "Speakers")] : []),
     ...speakers.map((p) => item(`${p.kind === "sonos" ? "🔈" : "🏠"} ${p.name}`, describe(p), () => { live.target = p.id; renderOutput(); }, live.target === p.id)),
     ...speakers.filter(() => !audio.paused).map((p) => item(`→ to ${p.name}`, p.kind === "sonos" ? "continue on this speaker" : "play in sync on all speakers",
       () => { send({ type: "transfer", source: live.me, target: p.id }); live.target = p.id; renderOutput(); })),
     el("hr"),
-    item("✎ Rename this browser", playerName(), () => {
-      const n = prompt("Name for this browser (shown on your other devices)", playerName());
+    item(`✎ Rename ${HERE}`, playerName(), () => {
+      const n = prompt(`Name for ${HERE} (shown on your other devices)`, playerName());
       if (n?.trim()) { localStorage.setItem("playerName", n.trim().slice(0, 60)); send({ type: "rename", name: n.trim() }); }
     }),
   );
   if (!devices.length) menu.insertBefore(el("small", {}, "Open NoTrackTunes on another device (browser or the Android app) to control it from here."), menu.children[2]);
   const r = ev.currentTarget.getBoundingClientRect();
   menu.style.right = Math.max(8, innerWidth - r.right) + "px";
-  menu.style.bottom = (innerHeight - r.top + 6) + "px";
+  placeAbovePlayer(menu, r);
   document.body.append(menu);
   setTimeout(() => document.addEventListener("click", close, { once: true }));
 });
@@ -829,7 +912,7 @@ async function showSettings(banner) {
       el("section", {}, el("h4", {}, "Music folders"),
         el("div", { class: "hint" }, "One folder per line. NoTrackTunes only reads these (except when you use tagging, downloads or the duplicate trash)."),
         el("label", {}, "Folders", lockNote("library_paths")), libs),
-      playbackSection()]],
+      playbackSection(), lookSection()]],
     features: ["Features", [el("section", {}, el("h4", {}, "Features"),
       el("div", { class: "hint" }, "Everything is off by default. With all of these off, NoTrackTunes makes no internet connections at all."),
       ...toggles)]],
@@ -858,6 +941,15 @@ async function showSettings(banner) {
   pick(cur);
 }
 
+// Layout choice (stored per browser / app).
+function lookSection() {
+  const sel = el("select", {},
+    ...[["music", "Music app — big covers, album pages, player on top"], ["classic", "Classic — compact lists, player at the bottom"]]
+      .map(([v, l]) => el("option", { value: v, ...((MUSIC_LOOK ? "music" : "classic") === v ? { selected: "" } : {}) }, l)));
+  sel.addEventListener("change", () => { localStorage.setItem("layout", sel.value); location.reload(); });
+  return el("section", {}, el("h4", {}, `Look (${HERE})`), el("label", {}, "Layout"), sel);
+}
+
 // Per-browser playback options (stored in this browser only).
 function playbackSection() {
   const sel = el("select", {},
@@ -867,7 +959,7 @@ function playbackSection() {
     localStorage.setItem("replaygain", sel.value);
     rgFactor = gainFor(state.queue[state.current]); applyVolume();
   });
-  return el("section", {}, el("h4", {}, "Playback (this browser)"),
+  return el("section", {}, el("h4", {}, `Playback (${HERE})`),
     el("label", {}, "Volume leveling (ReplayGain)"), sel,
     el("div", { class: "hint" }, "Uses the ReplayGain tags in your files so songs play at a similar loudness. Applies immediately; files without tags play unchanged."));
 }
@@ -1104,9 +1196,9 @@ async function showInsights(arg) {
     r.plays === 0 ? el("p", { class: "empty" }, "No plays in this period yet. Statistics come from what you play here, on the phone and on synced devices — nothing is sent anywhere.") : "",
     el("div", { class: "stats-row" }, stat(r.plays, "plays" + trend), stat(fmtHours(r.seconds), "listened"), stat(r.songs, "different songs"),
       stat(r.artists, "artists"), stat(r.days_listened, "days with music"), stat(`${r.streak} 🔥`, `day streak (best ${r.longest_streak})`)),
-    card("Top artists", hbars(r.top_artists, (x) => x.name, (x) => x.plays, (x) => show("tracks", { artist: x.name }))),
+    card("Top artists", hbars(r.top_artists, (x) => x.name, (x) => x.plays, (x) => show("artist", x.name))),
     card("Top songs", hbars(r.top_tracks, (x) => `${x.title ?? "?"} — ${x.artist ?? ""}`, (x) => x.plays)),
-    card("Top albums", hbars(r.top_albums, (x) => `${x.album} — ${x.artist ?? ""}`, (x) => x.plays, (x) => show("tracks", { album: x.album }))),
+    card("Top albums", hbars(r.top_albums, (x) => `${x.album} — ${x.artist ?? ""}`, (x) => x.plays, (x) => show("album", { album: x.album, artist: x.artist }))),
     card("Top genres", r.top_genres.length ? hbars(r.top_genres, (x) => x.name, (x) => x.plays) : el("p", { class: "hint" }, "—")),
     card("Plays per day", cols(r.series.map((x) => x.plays), r.series.map((x) => x.date.slice(5)))),
     card("When you listen", el("div", { class: "two" },
@@ -1186,8 +1278,8 @@ async function showSearch(q) {
   const sec = (title, items) => items.length ? [el("h4", { class: "search-h" }, title), el("div", { class: "grid" }, ...items)] : [];
   const tile = (label, sub, onclick, cover) => el("button", { class: "tile", onclick }, ...(cover ? [coverImg(cover)] : []), label, el("small", {}, sub ?? ""));
   const parts = [
-    ...sec("Artists", r.artists.map((a) => tile(a.name, `${a.tracks} songs`, () => go("tracks", { artist: a.name })))),
-    ...sec("Albums", r.albums.map((a) => tile(a.album, [a.artist, a.year].filter(Boolean).join(" · "), () => go("tracks", { album: a.album }),
+    ...sec("Artists", r.artists.map((a) => tile(a.name, `${a.tracks} songs`, () => go("artist", a.name)))),
+    ...sec("Albums", r.albums.map((a) => tile(a.album, [a.artist, a.year].filter(Boolean).join(" · "), () => go("album", { album: a.album, artist: a.artist }),
       `/api/albums/cover?album=${encodeURIComponent(a.album)}${a.artist ? `&artist=${encodeURIComponent(a.artist)}` : ""}`))),
     ...sec("Genres", r.genres.map((g) => tile(g.name, `${g.tracks} songs`, () => go("tracks", { genre: g.name })))),
     ...sec("Playlists", [...r.playlists.map((p) => tile(p.name, `${p.tracks} songs`, () => go("playlist", p.id))),
@@ -1520,7 +1612,7 @@ npCover.addEventListener("error", () => { npCover.hidden = true; });
 npCover.addEventListener("load", () => { npCover.hidden = false; });
 function setCover(src) { if (src) npCover.src = src; else npCover.hidden = true; }
 // Inside the Android app's web view: the native player plays; this page only browses/edits.
-const EMBEDDED = /\bNoTrackTunesApp\b/.test(navigator.userAgent);
+const EMBEDDED = SHELL === "android";
 if (EMBEDDED) document.body.classList.add("embedded");
 
 function playIndex(i, startAt = 0, autoplay = true) {
@@ -1894,7 +1986,7 @@ $("#chapters-btn").addEventListener("click", (ev) => {
   const cur = chapters.findLastIndex((c) => c.start <= audio.currentTime + 0.5);
   const menu = el("div", { class: "menu scroll" }, ...chapters.map((c, i) => el("button", { class: i === cur ? "sel" : "",
     onclick: () => { audio.currentTime = c.start; menu.remove(); } }, c.title, el("small", {}, fmtTime(c.start)))));
-  menu.style.right = "12px"; menu.style.bottom = "80px";
+  menu.style.right = "12px"; if (MUSIC_LOOK) menu.style.top = "80px"; else menu.style.bottom = "80px";
   document.body.append(menu);
   setTimeout(() => document.addEventListener("click", () => menu.remove(), { once: true }));
 });
@@ -1929,7 +2021,7 @@ $("#sleep-btn").addEventListener("click", (ev) => {
     item("at the end of this song", () => setSleep("song")),
     ...(sleepT.until || sleepT.endOfSong ? [item("Turn off the timer", cancelSleep)] : []));
   const r = ev.target.getBoundingClientRect();
-  menu.style.left = Math.min(r.left, innerWidth - 220) + "px"; menu.style.bottom = (innerHeight - r.top + 6) + "px";
+  menu.style.left = Math.min(r.left, innerWidth - 220) + "px"; placeAbovePlayer(menu, r);
   document.body.append(menu);
   setTimeout(() => document.addEventListener("click", () => menu.remove(), { once: true }));
 });

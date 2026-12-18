@@ -42,3 +42,19 @@ def test_folders(tmp_path):
     assert set(f) == {"Rock", "Rock/Live", "Ro_ck", "Podcasts"} and f["Rock"]["tracks"] == 1
     assert [t["title"] for t in c.get("/api/tracks", params={"folder": f["Rock"]["path"]}).json()] == ["X"]
     assert [t["title"] for t in c.get("/api/tracks", params={"folder": f["Ro_ck"]["path"]}).json()] == ["W"]
+
+
+def test_sorting(tmp_path):
+    from fastapi.testclient import TestClient
+    from notracktunes.api import create_app
+    from notracktunes.config import Config
+    from notracktunes.db import Database
+    db = Database(tmp_path / "t.db")
+    for i, (t, a) in enumerate([("b", "X"), ("a", "Y"), ("c", "X")]):
+        db.execute("INSERT INTO tracks(path, mtime_ns, size, title, artist, album, duration) VALUES (?,?,?,?,?,?,?)",
+                   (f"/m/{i}.mp3", 0, 1, t, a, f"Al{a}", 10 * (i + 1)))
+    c = TestClient(create_app(Config(data_dir=tmp_path), db))
+    assert [t["title"] for t in c.get("/api/tracks?sort=title").json()] == ["a", "b", "c"]
+    assert [t["title"] for t in c.get("/api/tracks?sort=recent").json()] == ["c", "a", "b"]
+    assert c.get("/api/tracks?sort=nonsense").status_code == 200
+    assert [a["album"] for a in c.get("/api/albums?sort=recent").json()] == ["AlX", "AlY"]

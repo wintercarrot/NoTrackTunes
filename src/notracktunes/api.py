@@ -43,6 +43,14 @@ from .smart import Rules, SmartIn, evaluate
 SESSION_COOKIE = "ntt_session"
 TRACK_COLUMNS = ("id, title, artist, album, albumartist, genre, year, track_no, disc_no, duration, format, plays, "
                  "rg_track_gain, rg_album_gain, rg_track_peak, rg_album_peak, rating, loved")
+# Fixed ORDER BY clauses (never built from user input).
+TRACK_SORTS = {
+    "": "COALESCE(albumartist, artist) COLLATE NOCASE, album COLLATE NOCASE, disc_no, track_no, title COLLATE NOCASE",
+    "title": "title COLLATE NOCASE", "artist": "artist COLLATE NOCASE, album COLLATE NOCASE, disc_no, track_no",
+    "album": "album COLLATE NOCASE, disc_no, track_no", "year": "year DESC, album COLLATE NOCASE, disc_no, track_no",
+    "duration": "duration DESC", "plays": "plays DESC, title COLLATE NOCASE", "rating": "loved DESC, rating DESC, title COLLATE NOCASE",
+    "recent": "id DESC",
+}
 SEARCH_FIELDS = ("title", "artist", "album", "albumartist", "genre")
 MIME = {
     "mp3": "audio/mpeg", "flac": "audio/flac", "ogg": "audio/ogg", "oga": "audio/ogg",
@@ -479,7 +487,8 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
 
     @app.get("/api/tracks", dependencies=auth)
     def tracks(q: str | None = None, artist: str | None = None, album: str | None = None,
-               genre: str | None = None, folder: str | None = None, limit: int = 500, offset: int = 0):
+               genre: str | None = None, folder: str | None = None, limit: int = 500, offset: int = 0,
+               sort: str | None = None):
         limit = max(1, min(limit, 5000))
         offset = max(0, offset)
         where, params = [], []
@@ -502,8 +511,7 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
         sql = f"SELECT {TRACK_COLUMNS} FROM tracks"
         if where:
             sql += " WHERE " + " AND ".join(where)
-        sql += (" ORDER BY COALESCE(albumartist, artist) COLLATE NOCASE, album COLLATE NOCASE, "
-                "disc_no, track_no, title COLLATE NOCASE LIMIT ? OFFSET ?")
+        sql += " ORDER BY " + TRACK_SORTS.get(sort or "", TRACK_SORTS[""]) + " LIMIT ? OFFSET ?"
         return [dict(r) for r in db.execute(sql, (*params, limit, offset))]
 
     @app.get("/api/stats", dependencies=auth)
@@ -545,15 +553,18 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
             "SELECT DISTINCT artist FROM tracks WHERE artist IS NOT NULL ORDER BY artist COLLATE NOCASE")]
 
     @app.get("/api/albums", dependencies=auth)
-    def albums(artist: str | None = None):
-        sql = ("SELECT album, COALESCE(albumartist, artist) AS artist, MIN(year) AS year, COUNT(*) AS tracks "
+    def albums(artist: str | None = None, sort: str | None = None, limit: int = 5000):
+        sql = ("SELECT album, COALESCE(albumartist, artist) AS artist, MIN(year) AS year, COUNT(*) AS tracks, "
+               "SUM(duration) AS duration, MIN(genre) AS genre, MIN(id) AS first_id "
                "FROM tracks WHERE album IS NOT NULL")
         params: tuple = ()
         if artist is not None:
             sql += " AND (artist = ? OR albumartist = ?)"
             params = (artist, artist)
-        sql += " GROUP BY album, COALESCE(albumartist, artist) ORDER BY artist COLLATE NOCASE, year, album"
-        return [dict(r) for r in db.execute(sql, params)]
+        order = {"recent": "MAX(id) DESC", "year": "year DESC, album COLLATE NOCASE",
+                 "title": "album COLLATE NOCASE"}.get(sort or "", "artist COLLATE NOCASE, year, album")
+        sql += f" GROUP BY album, COALESCE(albumartist, artist) ORDER BY {order} LIMIT ?"
+        return [dict(r) for r in db.execute(sql, (*params, max(1, min(limit, 5000))))]
 
     @app.get("/api/genres", dependencies=auth)
     def genres():
