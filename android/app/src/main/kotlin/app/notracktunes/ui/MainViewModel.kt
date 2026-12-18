@@ -37,7 +37,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var tool by mutableStateOf<Tool?>(null)
 
     /** Offline mode: the phone's own music, no server at all. */
-    val localOnly: Boolean get() = app.settings.value?.let { it.localOnly && !it.hasServer } == true
+    /** Chosen "Use without a server". */
+    val noServer: Boolean get() = app.settings.value?.let { it.localOnly && !it.hasServer } == true
+    /** Playing from the phone's own music: no server, or the server can't be reached right now. */
+    val localOnly: Boolean get() = noServer || serverOnline == false
     private var localTracks: List<Track> = emptyList()
 
     var tracks by mutableStateOf<List<Track>>(emptyList()); private set
@@ -84,8 +87,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         try { block(); error = null } catch (e: ApiException) { error = e.message } finally { loading = false }
     }
 
-    fun refreshAll() = launchSafe {
-        if (localOnly) {
+    private suspend fun loadPhoneLibrary() {
             localTracks = LocalLibrary.load(app)
             tracks = LocalLibrary.search(localTracks, query)
             albums = LocalLibrary.albums(localTracks)
@@ -93,19 +95,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             artists = localTracks.mapNotNull { it.artist }.distinct().sortedBy { it.lowercase() }
             genres = emptyList()
             stats = Stats(localTracks.size, localTracks.mapNotNull { it.artist }.distinct().size, albums.size)
-            return@launchSafe
-        }
+    }
+
+    fun refreshAll() = launchSafe {
+        if (noServer) { loadPhoneLibrary(); return@launchSafe }
         val a = api() ?: return@launchSafe
         try {
             stats = a.stats()
         } catch (e: ApiException) {
-            // Server unreachable (or our access was removed): fall back to what's downloaded on the phone.
+            // Server unreachable (or our access was removed): play the phone's own music, downloaded songs included
+            // (they're ordinary files in Music/NoTrackTunes). ping() switches back when the server returns.
             serverOnline = false
             accessRevoked = e.code == 401
-            if (tracks.isEmpty()) {
-                tracks = app.downloads.tracks()
-                albums = LocalLibrary.albums(tracks)
-            }
+            loadPhoneLibrary()
             return@launchSafe
         }
         serverOnline = true
@@ -158,12 +160,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Cheap reachability check; reloads the library when the server comes back. */
     fun ping() = viewModelScope.launch {
-        if (localOnly) return@launch
+        if (noServer) return@launch
         val a = api() ?: return@launch
         val ok = try { a.status(); true } catch (_: ApiException) { false }
         val wasOffline = serverOnline == false
-        serverOnline = ok
-        if (ok && wasOffline) refreshAll()
+        if (ok && wasOffline) { serverOnline = true; refreshAll() }
+        else if (!ok && !wasOffline) refreshAll()   // just went away: switch to the phone's music
     }
 
     fun download(list: List<Track>) = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { app.downloads.download(list) }

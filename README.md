@@ -560,6 +560,12 @@ Also without a server ("Use without a server"), the app works like a local playe
 - **Songs on the phone:** long-press → *Share…*, *Properties* (file, size, bitrate, type, date added) or
   *Delete from phone…* (Android asks once more).
 - Plus folders, sleep timer, equalizer, widget, lock-screen and headset controls, gapless playback (see the other sections).
+- **No server needed, ever:** "Use without a server" works fully offline. With a server, when it can't be reached the app
+  switches to the phone's own music by itself (downloaded songs included) and back again when the server returns.
+  The notice about it can be closed (✕) or turned off ("Don't show again").
+- **Tools to your liking:** More → Tools → *Choose tools…* shows or hides each tool.
+- **Theme & language:** More → Appearance & language: System / Light / Dark / Black (OLED), 8 colours or the wallpaper's
+  colours (Android 12+), and **English or German** (Deutsch; "System" follows the phone's language).
 
 ## Phone folders
 

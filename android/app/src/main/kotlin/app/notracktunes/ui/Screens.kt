@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -76,7 +77,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -225,7 +225,7 @@ fun MainScreen(vm: MainViewModel, player: PlayerConnection, settings: ServerSett
             NavigationBar {
                 Tab.entries.forEach { t ->
                     NavigationBarItem(selected = tab == t, onClick = { tab = t },
-                        icon = { Icon(t.icon, null) }, label = { Text(t.label) })
+                        icon = { Icon(t.icon, null) }, label = { Text(if (t == Tab.Queue && Appearance.german) "Als Nächstes" else t.label, textAlign = androidx.compose.ui.text.style.TextAlign.Center) })
                 }
             }
         }
@@ -233,10 +233,22 @@ fun MainScreen(vm: MainViewModel, player: PlayerConnection, settings: ServerSett
         Box(Modifier.padding(pad).fillMaxSize()) {
           Column(Modifier.fillMaxSize()) {
             // Banners sit above the content (never on top of the search or the list).
-                if (vm.serverOnline == false) Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (vm.accessRevoked) "This phone's access was removed on the server. Downloaded songs (✓) still play; to reconnect: More → Disconnect, then pair again."
-                         else "Server not reachable. Showing the library as last loaded; only downloaded songs (✓) can play.",
-                        Modifier.padding(horizontal = 12.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall)
+                val uiCtx = LocalContext.current
+                val uiPrefs = remember { uiCtx.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE) }
+                var bannerClosed by rememberSaveable { mutableStateOf(false) }
+                var bannerNever by remember { mutableStateOf(uiPrefs.getBoolean("hide_offline_banner", false)) }
+                LaunchedEffect(vm.serverOnline) { if (vm.serverOnline == true) bannerClosed = false }
+                if (vm.serverOnline == false && !bannerClosed && (vm.accessRevoked || !bannerNever)) Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f).padding(start = 12.dp, top = 8.dp, bottom = 4.dp)) {
+                            Text(if (vm.accessRevoked) "This phone's access was removed on the server. Downloaded songs (✓) still play; to reconnect: More → Disconnect, then pair again."
+                                 else "Server not reachable — playing the music on this phone (incl. downloaded songs). Switches back by itself.",
+                                style = MaterialTheme.typography.bodySmall)
+                            if (!vm.accessRevoked) TextButton(onClick = { bannerNever = true; uiPrefs.edit().putBoolean("hide_offline_banner", true).apply() },
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) { Text("Don't show again") }
+                        }
+                        IconButton(onClick = { bannerClosed = true }) { Icon(Icons.Filled.Close, "Close") }
+                    }
                 }
                 progress?.let { p ->
                     Surface(color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.fillMaxWidth()) {
@@ -830,6 +842,7 @@ fun MoreTab(vm: MainViewModel, settings: ServerSettings, player: PlayerConnectio
             }
             Group("Music folders on this phone", collapsed = false) { PhoneFolders(vm) }
             Group("Sleep & alarm", collapsed = true) { SleepAlarm(vm) }
+            Group("Appearance & language", collapsed = true) { AppearanceSettings() }
             Button(onClick = { vm.disconnect() }, Modifier.fillMaxWidth()) { Text("Connect to a NoTrackTunes server") }
             Text("With a server you also get playlists, syncing, remote control between devices, tagging and downloads.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -849,11 +862,32 @@ fun MoreTab(vm: MainViewModel, settings: ServerSettings, player: PlayerConnectio
             }
             Group("Tools") {
                 val f = vm.serverFeatures
-                OutlinedButton(onClick = { vm.tool = Tool.Insights }, Modifier.fillMaxWidth()) { Text("📊 Insights & statistics") }
-                if (f["downloads"] == true) OutlinedButton(onClick = { vm.tool = Tool.Downloads }, Modifier.fillMaxWidth()) { Text("⬇ Download music") }
-                OutlinedButton(onClick = { vm.tool = Tool.Import }, Modifier.fillMaxWidth()) { Text("Import a playlist (Spotify CSV, M3U, YouTube…)") }
-                OutlinedButton(onClick = { vm.tool = Tool.SmartEdit(null) }, Modifier.fillMaxWidth()) { Text("✨ New smart playlist") }
-                OutlinedButton(onClick = { vm.tool = Tool.Duplicates }, Modifier.fillMaxWidth()) { Text("Find duplicates") }
+                val tp = remember { context.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE) }
+                var hidden by remember { mutableStateOf(tp.getStringSet("hidden_tools", emptySet())!!.toSet()) }
+                var choosing by remember { mutableStateOf(false) }
+                val all = listOf(
+                    Triple("insights", "📊 Insights & statistics") { vm.tool = Tool.Insights },
+                    Triple("downloads", "⬇ Download music") { vm.tool = Tool.Downloads },
+                    Triple("import", "Import a playlist (Spotify CSV, M3U, YouTube…)") { vm.tool = Tool.Import },
+                    Triple("smart", "✨ New smart playlist") { vm.tool = Tool.SmartEdit(null) },
+                    Triple("duplicates", "Find duplicates") { vm.tool = Tool.Duplicates },
+                ).filter { it.first != "downloads" || f["downloads"] == true }
+                if (choosing) {
+                    Text("Shown in Tools:", style = MaterialTheme.typography.bodySmall)
+                    all.forEach { (k, label, _) ->
+                        Row(Modifier.fillMaxWidth().clickable {
+                            hidden = if (k in hidden) hidden - k else hidden + k; tp.edit().putStringSet("hidden_tools", hidden).apply()
+                        }, verticalAlignment = Alignment.CenterVertically) {
+                            androidx.compose.material3.Checkbox(k !in hidden, null); Text(label)
+                        }
+                    }
+                    TextButton(onClick = { choosing = false }) { Text("Done") }
+                } else {
+                    all.filter { it.first !in hidden }.forEach { (_, label, go) ->
+                        OutlinedButton(onClick = go, Modifier.fillMaxWidth()) { Text(label) }
+                    }
+                    TextButton(onClick = { choosing = true }) { Text("Choose tools…") }
+                }
                 Text(if (f["tagging"] == true) "Edit a song's tags: long-press it → Edit tags."
                      else "Tag editing: turn on Tagging in the server's Settings, then long-press a song → Edit tags.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -871,6 +905,7 @@ fun MoreTab(vm: MainViewModel, settings: ServerSettings, player: PlayerConnectio
             }
             Group("Music folders on this phone", collapsed = true) { PhoneFolders(vm) }
             Group("Sleep & alarm", collapsed = true) { SleepAlarm(vm) }
+            Group("Appearance & language", collapsed = true) { AppearanceSettings() }
             Group("Advanced", collapsed = true) {
                 if (settings.baseUrl.startsWith("http://")) Text(
                     "⚠ Unencrypted http. That's fine over WireGuard, Tailscale or your own Wi-Fi, because the VPN or network protects it. " +
