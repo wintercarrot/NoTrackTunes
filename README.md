@@ -477,6 +477,11 @@ from a song's long-press menu (MusicBrainz lookup incl. genre, or by hand; undo 
   `uv tool install 'notracktunes[desktop]'`). Windows uses the built-in WebView2, Linux uses Qt WebEngine from pip.
   Ready-made downloads for all three systems are built by `.github/workflows/desktop-release.yml` when you push a version tag.
 
+The desktop apps look like a music app: the player sits at the top (controls, a centred display with title and
+progress), the sidebar has *Library → Recently added, Artists, Albums, Songs, Genres*, albums are big covers, and every
+album and artist has its own page (cover, Play / Shuffle / Radio, the songs; an artist's albums). The device menu says
+**This computer**. In a browser you get the compact classic layout; switch in ⚙ Settings → General → Look.
+
 ## Linked devices: stream and copy between your computers
 
 Link two computers running NoTrackTunes (e.g. laptop and desktop) to play each other's music and copy files across:
@@ -543,6 +548,18 @@ in the web UI and the app, without *Rescan library*. On the phone, music copied 
 - **Library health** (Insights → Your library): one click picks the right spelling of an artist ("Beatles" vs
   "The Beatles"), *Find missing covers online* (feature `covers_online`: MusicBrainz + Cover Art Archive, saved as
   `cover.jpg` next to the songs), files that can't be read, missing tags, low-bitrate songs.
+
+## Phone app: like a local music player
+
+Also without a server ("Use without a server"), the app works like a local player such as Fossify Music:
+- **Sorting:** the ⇅ button on Songs (title, artist, album, year, length, recently added, most played, rating) and
+  Albums (artist, title, year, recently added, number of songs), with *Reverse order*. Remembered.
+- **Albums as a grid of covers** (or a list: ⇅ → Show as list); covers come from the server or from the phone's files.
+  An artist's page shows their albums: tap one to see just its songs.
+- **Shuffle and repeat** (all / this song) in the big player.
+- **Songs on the phone:** long-press → *Share…*, *Properties* (file, size, bitrate, type, date added) or
+  *Delete from phone…* (Android asks once more).
+- Plus folders, sleep timer, equalizer, widget, lock-screen and headset controls, gapless playback (see the other sections).
 
 ## Phone folders
 
