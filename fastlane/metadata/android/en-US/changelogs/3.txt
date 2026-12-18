@@ -1,0 +1,1 @@
+Library cleanup (junk, duplicates, playlists of every format merged, tags, album folders), more audio and playlist formats, sortable song lists, clearer device picker, Android 17 home-network permission, fixes.
