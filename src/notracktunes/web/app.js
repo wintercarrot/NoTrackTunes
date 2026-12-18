@@ -57,7 +57,8 @@ $("#login-form").addEventListener("submit", async (e) => {
 // ---------- views ----------
 async function show(view, arg = null) {
   state.view = view; state.viewArg = arg;
-  $("#search").hidden = view === "settings";  // search makes no sense on the settings page
+  $("#search").hidden = view === "settings";
+  if ($(`#tools [data-view="${view}"]`)) $("#tools").open = true;  // search makes no sense on the settings page
   document.querySelectorAll("#sidebar nav button").forEach((b) => {
     b.classList.toggle("active", b.dataset.view === view && (b.dataset.arg ?? null) === (arg === null ? null : String(arg)));
   });
@@ -771,23 +772,40 @@ async function showSettings(banner) {
   } }, "Save & apply");
 
   const network = networkSection(st, v, locked, inputs, secretInputs, lockNote);
+  // Tabs: the everyday things first, the rarely needed ones under "Advanced". All inputs stay in the page,
+  // so "Save & apply" always saves everything.
+  const pages = {
+    general: ["General", [
+      el("section", {}, el("h4", {}, "Music folders"),
+        el("div", { class: "hint" }, "One folder per line. NoTrackTunes only reads these (except when you use tagging, downloads or the duplicate trash)."),
+        el("label", {}, "Folders", lockNote("library_paths")), libs),
+      playbackSection()]],
+    features: ["Features", [el("section", {}, el("h4", {}, "Features"),
+      el("div", { class: "hint" }, "Everything is off by default. With all of these off, NoTrackTunes makes no internet connections at all."),
+      ...toggles)]],
+    devices: ["Phones & computers", [devicesSection(), linkedSection()]],
+    advanced: ["Advanced", [network, backupSection(),
+      el("section", {}, el("h4", {}, "Settings file"),
+        el("p", { class: "hint" }, el("code", {}, st.config_path), " ",
+          el("button", { class: "small", onclick: (e) => { e.preventDefault(); navigator.clipboard?.writeText(st.config_path); e.target.textContent = "Copied"; } }, "Copy path"),
+          " (on a Mac this folder is hidden: in Finder press ⇧⌘G and paste the path)"))]],
+  };
+  const cur = pages[localStorage.getItem("settings-tab")] ? localStorage.getItem("settings-tab") : "general";
+  const bodies = {}, tabs = {};
+  for (const [k, [label, parts]] of Object.entries(pages)) {
+    bodies[k] = el("div", { class: "settings-page" }, ...parts);
+    tabs[k] = el("button", { class: "settings-tab", onclick: () => pick(k) }, label);
+  }
+  function pick(k) {
+    localStorage.setItem("settings-tab", k);
+    for (const x of Object.keys(pages)) { bodies[x].hidden = x !== k; tabs[x].classList.toggle("active", x === k); }
+  }
   $("#content").replaceChildren(el("div", { class: "settings" },
     ...(banner ? [el("div", { class: "banner" }, banner)] : []),
-    el("section", {}, el("h4", {}, "Music folders"),
-      el("div", { class: "hint" }, "One folder per line. NoTrackTunes only reads these (except when you use tagging, downloads or the duplicate trash)."),
-      el("label", {}, "Folders", lockNote("library_paths")), libs),
-    el("section", {}, el("h4", {}, "Features"),
-      el("div", { class: "hint" }, "Everything is off by default. With all of these off, NoTrackTunes makes no internet connections at all."),
-      ...toggles),
-    network,
-    devicesSection(),
-    linkedSection(),
-    backupSection(),
-    playbackSection(),
-    el("div", { class: "savebar" }, save, msg),
-    el("p", { class: "hint" }, "Settings file: ", el("code", {}, st.config_path), " ",
-      el("button", { class: "small", onclick: (e) => { e.preventDefault(); navigator.clipboard?.writeText(st.config_path); e.target.textContent = "Copied"; } }, "Copy path"),
-      " (on a Mac this folder is hidden: in Finder press ⇧⌘G and paste the path)")));
+    el("div", { class: "settings-tabs" }, ...Object.values(tabs)),
+    ...Object.values(bodies),
+    el("div", { class: "savebar" }, save, msg)));
+  pick(cur);
 }
 
 // Per-browser playback options (stored in this browser only).
@@ -1357,6 +1375,9 @@ document.addEventListener("keydown", (e) => {
 });
 
 // ---------- misc ----------
+// "Tools" group: remember open/closed; open it when one of its views is shown.
+$("#tools").open = localStorage.getItem("tools-open") === "1";
+$("#tools").addEventListener("toggle", () => localStorage.setItem("tools-open", $("#tools").open ? "1" : "0"));
 $("#nav-settings").addEventListener("click", () => { $("#search").value = ""; show("settings"); });
 document.querySelectorAll("#sidebar nav button[data-view]").forEach((b) =>
   b.addEventListener("click", () => { $("#search").value = ""; show(b.dataset.view); }));

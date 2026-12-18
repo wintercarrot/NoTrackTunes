@@ -130,3 +130,14 @@ body.embedded #lyrics{display:none}
 .search-h{margin:18px 0 8px;font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
 #content .grid + .search-h{margin-top:22px}
 #search[hidden]{display:none}
+
+/* settings tabs */
+.settings-tabs{display:flex;gap:4px;flex-wrap:wrap;border-bottom:1px solid var(--row);margin-bottom:12px;position:sticky;top:0;background:var(--bg);z-index:2;padding-top:4px}
+.settings-tab{background:none;border:none;border-bottom:2px solid transparent;border-radius:0;padding:8px 12px;color:var(--muted)}
+.settings-tab.active{color:inherit;border-bottom-color:var(--accent);font-weight:600}
+.savebar{position:sticky;bottom:0;background:var(--bg);padding:10px 0}
+/* sidebar tools group */
+#tools{margin:10px 0 4px}
+#tools summary{cursor:pointer;font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);padding:4px 10px;list-style:none}
+#tools summary::before{content:"▸ "}
+#tools[open] summary::before{content:"▾ "}

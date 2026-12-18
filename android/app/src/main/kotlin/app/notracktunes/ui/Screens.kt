@@ -71,6 +71,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -577,7 +578,6 @@ private fun PhoneSync(vm: MainViewModel) {
     val pending = ob.plays.size + ob.edits.size + ob.appends.size
     val perm = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) vm.uploadPhoneMusic() }
-    HorizontalDivider()
     Text("Phone → server", style = MaterialTheme.typography.titleSmall)
     Text(if (pending > 0) "$pending changes made while the server was away (plays, playlist edits) will be sent when it's back."
          else "Plays and playlist edits made while the server is away are sent later and merged automatically.",
@@ -599,7 +599,6 @@ private fun PhoneSync(vm: MainViewModel) {
 private fun StayReachable() {
     val context = LocalContext.current
     var on by remember { mutableStateOf(app.notracktunes.playback.ReachableService.enabled(context)) }
-    HorizontalDivider()
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text("Stay reachable when the app is closed", style = MaterialTheme.typography.titleSmall)
@@ -616,7 +615,6 @@ private fun StayReachable() {
 private fun VolumeLeveling() {
     val context = LocalContext.current
     var mode by remember { mutableStateOf(app.notracktunes.playback.ReplayGain.mode(context)) }
-    HorizontalDivider()
     Text("Volume leveling (ReplayGain)", style = MaterialTheme.typography.titleSmall)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf("off" to "Off", "track" to "Per song", "album" to "Per album").forEach { (v, label) ->
@@ -638,6 +636,21 @@ private fun sessionValue(token: String): String {
     return mac.doFinal("ntt-session-v1".toByteArray()).joinToString("") { "%02x".format(it) }
 }
 
+/** A titled card; [collapsed] groups start folded (for rarely needed settings). */
+@Composable
+private fun Group(title: String, collapsed: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    var open by rememberSaveable(title) { mutableStateOf(!collapsed) }
+    Surface(tonalElevation = 1.dp, shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth().clickable(enabled = collapsed) { open = !open }, verticalAlignment = Alignment.CenterVertically) {
+                Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                if (collapsed) Text(if (open) "▾" else "▸", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (open) content()
+        }
+    }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun MoreTab(vm: MainViewModel, settings: ServerSettings, player: PlayerConnection) {
@@ -649,7 +662,7 @@ fun MoreTab(vm: MainViewModel, settings: ServerSettings, player: PlayerConnectio
             Text("Playing the music stored on this phone. Nothing is sent anywhere.")
             vm.stats?.let { Text("${it.tracks} tracks found on this phone") }
             OutlinedButton(onClick = { vm.refreshAll() }, Modifier.fillMaxWidth()) { Text("Rescan phone") }
-            VolumeLeveling()
+            Group("Sound") { VolumeLeveling() }
             Button(onClick = { vm.disconnect() }, Modifier.fillMaxWidth()) { Text("Connect to a NoTrackTunes server") }
             Text("With a server you also get playlists, syncing, remote control between devices, tagging and downloads.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -657,30 +670,33 @@ fun MoreTab(vm: MainViewModel, settings: ServerSettings, player: PlayerConnectio
         return
     }
     if (!showWeb) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Connected to", style = MaterialTheme.typography.labelMedium)
-            Text(settings.baseUrl, style = MaterialTheme.typography.bodyLarge)
-            if (settings.baseUrl.startsWith("http://")) Text(
-                "⚠ Unencrypted http. That's fine over WireGuard, Tailscale or your own Wi-Fi, because the VPN or network protects it. " +
-                    "If you ever reach this server another way, switch to https.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
-            vm.stats?.let { Text("${it.tracks} tracks in the library") }
-            Button(onClick = { showWeb = true }, Modifier.fillMaxWidth()) { Text("Open full web interface") }
-            Text("Tagging, downloads, duplicates, recommendations, sync status and ⚙ Settings live in the web interface.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            OutlinedButton(onClick = { vm.refreshAll() }, Modifier.fillMaxWidth()) { Text("Refresh library") }
-            StayReachable()
-            VolumeLeveling()
-            val downloaded by vm.downloads.ids.collectAsState()
-            HorizontalDivider()
-            Text("Music on this phone", style = MaterialTheme.typography.titleSmall)
-            Text("${downloaded.size} songs downloaded. They play even when the server is off, and are saved in Music/NoTrackTunes " +
-                "so other apps can use them too. Download single albums or playlists with ⬇.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            OutlinedButton(onClick = { vm.downloadAll() }, Modifier.fillMaxWidth()) { Text("Download whole library") }
-            if (downloaded.isNotEmpty()) TextButton(onClick = { vm.removeDownloads() }) { Text("Remove downloaded songs from this phone") }
-            PhoneSync(vm)
-            TextButton(onClick = { vm.disconnect() }) { Text("Disconnect from this server") }
+        val downloaded by vm.downloads.ids.collectAsState()
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Group("Server") {
+                Text(settings.baseUrl, style = MaterialTheme.typography.bodyLarge)
+                vm.stats?.let { Text("${it.tracks} tracks · ${it.artists} artists · ${it.albums} albums", style = MaterialTheme.typography.bodySmall) }
+                Button(onClick = { showWeb = true }, Modifier.fillMaxWidth()) { Text("Open full web interface") }
+                Text("Tagging, downloads, duplicates and ⚙ Settings live in the web interface.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedButton(onClick = { vm.refreshAll() }, Modifier.fillMaxWidth()) { Text("Refresh library") }
+            }
+            Group("Music on this phone") {
+                Text("${downloaded.size} songs downloaded. They play even when the server is off (saved in Music/NoTrackTunes). " +
+                    "Download single albums or playlists with ⬇.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedButton(onClick = { vm.downloadAll() }, Modifier.fillMaxWidth()) { Text("Download whole library") }
+                if (downloaded.isNotEmpty()) TextButton(onClick = { vm.removeDownloads() }) { Text("Remove downloaded songs from this phone") }
+            }
+            Group("Sound") { VolumeLeveling() }
+            Group("Advanced", collapsed = true) {
+                if (settings.baseUrl.startsWith("http://")) Text(
+                    "⚠ Unencrypted http. That's fine over WireGuard, Tailscale or your own Wi-Fi, because the VPN or network protects it. " +
+                        "If you ever reach this server another way, switch to https.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+                StayReachable()
+                PhoneSync(vm)
+                TextButton(onClick = { vm.disconnect() }) { Text("Disconnect from this server") }
+            }
         }
         return
     }
