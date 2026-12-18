@@ -4,7 +4,7 @@
 
 const $ = (sel) => document.querySelector(sel);
 const audio = $("#audio");
-const state = { queue: [], current: 0, view: "tracks", viewArg: null, list: [], playlists: [], features: {} };
+const state = { queue: [], current: 0, view: "tracks", viewArg: null, list: [], playlists: [], features: {}, selected: new Set() };
 let dlPoll = null;
 
 // ---------- API ----------
@@ -78,6 +78,23 @@ async function show(view, arg = null) {
   if (view === "search") return showSearch(arg);
   if (view === "insights") return showInsights(arg);
   if (view === "smartedit") return editSmart(arg);
+  if (view === "podcasts") return showPodcasts(arg);
+  if (view === "changes") return showChanges();
+  if (view === "favourites") {
+    title.textContent = "❤ Favourites";
+    const favs = await api("/favourites");
+    if (favs.length) actions.append(radioButton("Favourites mix", () => api(`/radio?track_id=${favs[Math.floor(Math.random() * favs.length)].id}`)));
+    renderTracks(favs);
+    if (!favs.length) content.replaceChildren(el("p", { class: "empty" }, "No favourites yet. Click ♡ next to a song (or in the player) to add it."));
+    return;
+  }
+  if (view === "continue") {
+    title.textContent = "Continue listening";
+    const list = await api("/resume");
+    renderTracks(list);
+    document.querySelectorAll("tr.track").forEach((tr, i) => tr.children[2].append(el("small", { class: "hint" }, `  ⏯ ${fmtTime(list[i].position)}`)));
+    return;
+  }
   const q = $("#search").value.trim();
 
   if (q && ["artists", "albums", "genres"].includes(view)) view = "tracks";
@@ -91,6 +108,8 @@ async function show(view, arg = null) {
     const tracks = await api("/tracks?" + params);
     title.textContent = arg ? Object.values(arg).join(" — ") : (q ? `Results for “${q}”` : "All tracks");
     renderTracks(tracks);
+    if (arg?.artist) actions.append(radioButton("Artist radio", () => api(`/radio?artist=${encodeURIComponent(arg.artist)}`)));
+    if (arg?.genre) actions.append(radioButton("Genre radio", () => api(`/radio?genre=${encodeURIComponent(arg.genre)}`)));
   } else if (view === "artists") {
     const artists = await api("/artists");
     title.textContent = `${artists.length} artists`;
@@ -148,6 +167,7 @@ function coverImg(src) {
 
 function renderTracks(tracks, opts = {}) {
   state.list = tracks;
+  state.selected.clear();
   const content = $("#content");
   if (tracks.length) {
     $("#actions").prepend(
@@ -166,20 +186,38 @@ function renderTracks(tracks, opts = {}) {
     return content.replaceChildren(el("p", { class: "empty" }, msg));
   }
   const playingId = state.queue[state.current]?.id;
+  let lastClicked = -1;
+  const boxes = [];
   const rows = tracks.map((t, i) => {
+    const box = el("input", { type: "checkbox", title: "Select (Shift-click: a range)" });
+    boxes.push(box);
+    box.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const on = box.checked;
+      const [a, b] = e.shiftKey && lastClicked >= 0 ? [Math.min(lastClicked, i), Math.max(lastClicked, i)] : [i, i];
+      for (let k = a; k <= b; k++) { boxes[k].checked = on; on ? state.selected.add(tracks[k].id) : state.selected.delete(tracks[k].id); }
+      lastClicked = i; selectionBar(opts);
+    });
     const tr = el("tr", { class: "track" + (t.id === playingId ? " playing" : "") },
+      el("td", { class: "sel" }, box),
       el("td", { class: "num" }, String(t.track_no ?? "")),
       el("td", {}, t.title ?? ""), el("td", {}, t.artist ?? ""), el("td", {}, t.album ?? ""),
       el("td", { class: "num" }, fmtTime(t.duration)),
       el("td", { class: "num" }, t.plays ? String(t.plays) : ""),
+      el("td", { class: "rate" }, ...(t.src ? [] : [loveButton(t), stars(t)])),
       el("td", { class: "act" }, el("button", { title: "More", onclick: (e) => { e.stopPropagation(); trackMenu(e, t, i, opts); } }, "⋯")),
     );
     tr.addEventListener("dblclick", () => opts.queueView ? playIndex(i) : setQueue(tracks.map((x) => x.id), i, true));
     return tr;
   });
-  content.replaceChildren(el("table", {},
-    el("thead", {}, el("tr", {}, el("th", {}, "#"), el("th", {}, "Title"), el("th", {}, "Artist"),
-      el("th", {}, "Album"), el("th", {}, "Time"), el("th", { title: "Play count" }, "Plays"), el("th", {}))),
+  const all = el("input", { type: "checkbox", title: "Select all" });
+  all.addEventListener("change", () => {
+    boxes.forEach((b, k) => { b.checked = all.checked; all.checked ? state.selected.add(tracks[k].id) : state.selected.delete(tracks[k].id); });
+    selectionBar(opts);
+  });
+  content.replaceChildren(el("div", { id: "selbar", hidden: "" }), el("table", {},
+    el("thead", {}, el("tr", {}, el("th", { class: "sel" }, all), el("th", {}, "#"), el("th", {}, "Title"), el("th", {}, "Artist"),
+      el("th", {}, "Album"), el("th", {}, "Time"), el("th", { title: "Play count" }, "Plays"), el("th", {}, "Rating"), el("th", {}))),
     el("tbody", {}, ...rows)));
 }
 
@@ -190,6 +228,7 @@ function trackMenu(ev, track, index, opts) {
   const menu = el("div", { class: "menu" },
     item("Play next", () => { const ids = state.queue.map((t) => t.id); ids.splice(state.current + 1, 0, track.id); setQueue(ids, state.current); }),
     item("Add to queue", () => setQueue([...state.queue.map((t) => t.id), track.id], state.current)),
+    ...(track.src ? [] : [item("📻 Start radio from this song", () => playRadio(() => api(`/radio?track_id=${track.id}`)))]),
     ...(state.features.tagging ? [item("Edit tags / MusicBrainz…", () => openTagger(track))] : []),
     ...state.playlists.map((p) => item(`Add to “${p.name}”`, async () => { await api(`/playlists/${p.id}/tracks`, { method: "POST", body: { track_ids: [track.id] } }); loadPlaylists(); })),
     ...(opts.playlistId ? [item("Remove from playlist", async () => {
@@ -569,6 +608,7 @@ function connectLive() {
     if (m.type === "welcome") live.me = m.player_id;
     else if (m.type === "players") { live.players = m.players; if (live.target && !live.players.some((p) => p.id === live.target)) live.target = null; renderOutput(); }
     else if (m.type === "command") handleCommand(m);
+    else if (m.type === "library") { loadStats(); if (["tracks", "artists", "albums", "genres"].includes(state.view) && !state.selected.size) show(state.view, state.viewArg); }
   };
   ws.onclose = () => { live.ws = null; setTimeout(connectLive, live.retry); live.retry = Math.min(live.retry * 2, 30000); };
 }
@@ -643,7 +683,8 @@ $("#output").addEventListener("click", (ev) => {
   document.querySelector(".menu")?.remove();
   const close = () => menu.remove();
   const others = live.players.filter((p) => p.id !== live.me);
-  const devices = others.filter((p) => p.kind !== "multiroom"), speakers = others.filter((p) => p.kind === "multiroom");
+  const isSpeaker = (p) => p.kind === "multiroom" || p.kind === "sonos";
+  const devices = others.filter((p) => !isSpeaker(p)), speakers = others.filter(isSpeaker);
   const describe = (p) => p.state?.error ? "⚠ " + p.state.error : p.state?.title ? `${p.state.paused ? "paused" : "playing"}: ${p.state.title}` : "idle";
   const item = (label, sub, fn, sel = false) => el("button", { class: sel ? "sel" : "", onclick: () => { close(); fn(); } }, label, el("small", {}, sub ?? ""));
   const backToMe = () => {
@@ -662,9 +703,9 @@ $("#output").addEventListener("click", (ev) => {
       () => { send({ type: "transfer", source: live.me, target: p.id }); live.target = p.id; renderOutput(); })),
     ...devices.filter((p) => p.state && !p.state.paused).map((p) => item(`← from ${p.name} to here`, "continue in this browser",
       () => { send({ type: "transfer", source: p.id, target: live.me }); backToMe(); })),
-    ...(speakers.length ? [el("hr"), el("small", {}, "Multi-room speakers (Snapcast)")] : []),
-    ...speakers.map((p) => item(`🏠 ${p.name}`, describe(p), () => { live.target = p.id; renderOutput(); }, live.target === p.id)),
-    ...speakers.filter(() => !audio.paused).map((p) => item(`→ to ${p.name}`, "play in sync on all speakers",
+    ...(speakers.length ? [el("hr"), el("small", {}, "Speakers")] : []),
+    ...speakers.map((p) => item(`${p.kind === "sonos" ? "🔈" : "🏠"} ${p.name}`, describe(p), () => { live.target = p.id; renderOutput(); }, live.target === p.id)),
+    ...speakers.filter(() => !audio.paused).map((p) => item(`→ to ${p.name}`, p.kind === "sonos" ? "continue on this speaker" : "play in sync on all speakers",
       () => { send({ type: "transfer", source: live.me, target: p.id }); live.target = p.id; renderOutput(); })),
     el("hr"),
     item("✎ Rename this browser", playerName(), () => {
@@ -698,6 +739,10 @@ const FEATURE_INFO = {
   sync: ["Sync between devices", "Sync playlists, queue, play counts and playback position via Syncthing.", "Stays between your own devices (Syncthing's encrypted connections). No server or account."],
   uploads: ["Uploads from your phone", "Lets the phone app copy songs that are only on the phone into your library (into “Uploads” in your download folder). Duplicates are skipped.", "Stays between your devices; nothing goes to the internet."],
   lyrics_online: ["Lyrics from LRCLIB", "When a song has no lyrics of its own, fetch them once from LRCLIB (free, open lyrics database) and save them as a .lrc file next to the song, so they work offline afterwards.", "Sends only the artist, title, album and length of the song you open lyrics for to lrclib.net."],
+  watch_folders: ["Watch music folders", "New, changed or deleted songs show up by themselves within a few seconds — no need to click “Rescan library”.", "Local only: no network involved."],
+  covers_online: ["Find missing covers online", "For albums without a cover: look the album up on MusicBrainz and save the front cover from the Cover Art Archive as cover.jpg next to the songs (only when you click “Find covers”).", "Sends the album and artist name to musicbrainz.org and coverartarchive.org."],
+  podcasts: ["Podcasts", "Subscribe to podcasts by their feed (RSS) link or an OPML file from another app. Episodes are downloaded to the server and remember where you stopped.", "Contacts only the podcast feeds and episode hosts you add (they see your IP, like any podcast app)."],
+  sonos: ["Sonos speakers", "Your Sonos speakers appear as places to play (🔊 menu), next to your devices. Sonos fetches the songs from NoTrackTunes over your home network.", "Local network only (no Sonos account or cloud). Opens a small stream port for the speakers; it only serves single songs through secret, expiring links."],
   multiroom: ["Multi-room speakers (Snapcast)", "Play perfectly in sync on several speakers at once. Needs a Snapcast server. Not needed for remote control or moving playback between your devices, which always work.", "Streams audio to your local Snapcast server only."],
 };
 
@@ -736,6 +781,7 @@ async function showSettings(banner) {
            secret("syncthing_api_key", "Syncthing API key (optional: status + automatic rescans)", "Syncthing → Actions → Settings → API Key"),
            text("syncthing_url", "Syncthing address", "http://127.0.0.1:8384")],
     multiroom: [text("snapcast_host", "Snapcast server host", "127.0.0.1"), text("snapcast_port", "Snapcast TCP source port", "4953", "number")],
+    sonos: [text("sonos_port", "Stream port for the speakers", "8413", "number")],
   };
   const toggles = Object.entries(FEATURE_INFO).map(([f, [title, what, sends]]) => {
     const box = el("input", { type: "checkbox", id: "feat-" + f, ...(st.features[f] || st.effective_features[f] ? { checked: "" } : {}),
@@ -1031,8 +1077,18 @@ async function showInsights(arg) {
           el("li", {}, `Missing genre: ${r.missing.genre} (${pct(r.missing.genre)})`), el("li", {}, `Missing year: ${r.missing.year} (${pct(r.missing.year)})`),
           el("li", {}, `Albums without a cover: ${r.no_cover.length}${r.covers_checked < r.albums_total ? `+ (checked ${r.covers_checked} of ${r.albums_total})` : ""}`),
           el("li", {}, `Low-bitrate songs (<160 kbps): ${r.low_bitrate.length}`)),
-        ...(r.spellings.length ? [el("p", { class: "hint" }, "Same artist, different spelling (fix with Edit tags):"),
-          el("ul", { class: "health" }, ...r.spellings.map((g) => el("li", {}, g.join("  ·  "))))] : []),
+        ...(r.spellings.length ? [el("p", { class: "hint" }, state.features.tagging
+            ? "Same artist, different spelling — click the one to keep, the songs with the others are changed (undo in Bulk changes):"
+            : "Same artist, different spelling (turn on Tagging to fix them with one click):"),
+          el("ul", { class: "health" }, ...r.spellings.map((g) => el("li", {}, ...g.map((name) => state.features.tagging
+            ? el("button", { class: "small", onclick: async () => {
+                if (!confirm(`Use “${name}” for all of: ${g.join(", ")}?`)) return;
+                const res = await api("/library/fix/spelling", { method: "POST", body: { names: g, use: name } });
+                alert(`${res.changed} songs changed${res.failed ? `, ${res.failed} couldn't be written` : ""}.`); show("insights", { tab: "library" });
+              } }, name)
+            : el("span", {}, name + "  ")))))] : []),
+        ...(r.no_cover.length && state.features.covers_online ? [el("button", { onclick: () => findCovers() }, "🖼 Find missing covers online")] : []),
+        brokenBox(),
         ...(r.no_cover.length ? [el("details", {}, el("summary", {}, "Albums without a cover"), el("ul", { class: "health" }, ...r.no_cover.map((a) => el("li", {}, [a.artist, a.album].filter(Boolean).join(" – ")))))] : []),
         ...(r.low_bitrate.length ? [el("details", {}, el("summary", {}, "Low-bitrate songs"), el("ul", { class: "health" }, ...r.low_bitrate.map((t) => el("li", {}, `${t.artist ?? "?"} – ${t.title ?? "?"} (${t.kbps} kbps)`))))] : []),
         ...(r.untagged.length ? [el("details", {}, el("summary", {}, "Songs without artist or title"), el("ul", { class: "health" }, ...r.untagged.map((t) => el("li", {}, t.title ?? t.path))))] : []))));
@@ -1477,18 +1533,25 @@ function playIndex(i, startAt = 0, autoplay = true) {
   }
   state.current = i;
   const t = state.queue[i];
-  const linked = !!t.src;   // a song from a linked device, streamed through this engine
+  const linked = !!t.src;   // a song from a linked device or a podcast episode, streamed through this engine
   if (!linked) startListen(t); else listen.track = null;   // plays of linked songs count on their own device
+  saveResume();
+  if (t.episode && !startAt && t.position) startAt = t.position;
   rgFactor = gainFor(t); applyVolume();
   audio.src = t.src ?? `/api/tracks/${t.id}/stream`;
   if (startAt > 0) audio.addEventListener("loadedmetadata", () => { audio.currentTime = startAt; }, { once: true });
+  else if (!linked && (t.duration ?? 0) >= LONG) api(`/tracks/${t.id}/resume`).then((r) => {
+    if (r.position > 0 && state.queue[state.current] === t) audio.currentTime = r.position;   // audiobooks: continue where you stopped
+  }).catch(() => {});
+  loadChapters(t);
+  updateLove();
   if (autoplay) audio.play().catch(() => {});
   $("#resume").hidden = true;
   $("#np-title").textContent = t.title ?? "";
   $("#np-artist").textContent = [t.artist, t.album].filter(Boolean).join(" — ");
   document.title = `${t.title} · NoTrackTunes`;
   setCover(t.cover ?? `/api/tracks/${t.id}/cover`);
-  loadLyrics(lyricsUrl(t));
+  if (!t.episode) loadLyrics(lyricsUrl(t));
   if ("mediaSession" in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: t.title ?? "", artist: t.artist ?? "", album: t.album ?? "" });
   if (!linked) api("/queue", { method: "PUT", body: { track_ids: state.queue.map((x) => x.id), current: i } }).catch(() => {});
   if (["queue", "tracks", "playlist"].includes(state.view)) highlightPlaying();
@@ -1613,6 +1676,321 @@ async function loadStats() {
   if (!s.library_paths.length) $("#stats").textContent = "No music folder configured — see README.";
 }
 
+// ---------- ratings & favourites ----------
+async function rate(t, body) {
+  const r = await api(`/tracks/${t.id}/rating`, { method: "PUT", body });
+  t.rating = r.rating; t.loved = r.loved;
+  for (const q of state.queue) if (q.id === t.id) { q.rating = r.rating; q.loved = r.loved; }
+  updateLove();
+  return r;
+}
+function loveButton(t) {
+  const b = el("button", { class: "love" + (t.loved ? " on" : ""), title: t.loved ? "Remove from favourites" : "Add to favourites" }, t.loved ? "❤" : "♡");
+  b.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    await rate(t, { loved: !t.loved });
+    b.textContent = t.loved ? "❤" : "♡"; b.classList.toggle("on", !!t.loved);
+  });
+  return b;
+}
+function stars(t) {
+  const wrap = el("span", { class: "stars", title: "Rating (click the same star again to clear)" });
+  const paint = (n) => [...wrap.children].forEach((s, k) => { s.textContent = k < n ? "★" : "☆"; s.classList.toggle("on", k < n); });
+  for (let k = 1; k <= 5; k++) {
+    const st = el("button", {}, "☆");
+    st.addEventListener("click", async (e) => { e.stopPropagation(); await rate(t, { rating: t.rating === k ? 0 : k }); paint(t.rating); });
+    st.addEventListener("mouseenter", () => paint(k));
+    wrap.append(st);
+  }
+  wrap.addEventListener("mouseleave", () => paint(t.rating ?? 0));
+  paint(t.rating ?? 0);
+  return wrap;
+}
+function updateLove() {
+  const t = state.queue[state.current], b = $("#np-love");
+  b.hidden = !t || !!t.src;
+  if (t) { b.textContent = t.loved ? "❤" : "♡"; b.classList.toggle("on", !!t.loved); }
+}
+$("#np-love").addEventListener("click", async () => {
+  const t = state.queue[state.current];
+  if (t && !t.src) { await rate(t, { loved: !t.loved }); if (state.view === "favourites") show("favourites"); }
+});
+
+// ---------- offline radio ----------
+async function playRadio(fetchMix) {
+  const r = await fetchMix();
+  if (!r.tracks.length) return alert("Nothing similar found in your library.");
+  await setQueue(r.tracks.map((t) => t.id), 0, true);
+  state.radio = { title: r.title, fetch: fetchMix };
+}
+function radioButton(label, fetchMix) {
+  return el("button", { title: "A mix of similar songs from your own library (no internet)", onclick: () => playRadio(fetchMix) }, "📻 " + label);
+}
+// Endless radio: when the last songs of a radio queue are playing, add more similar ones.
+audio.addEventListener("ended", async () => {
+  if (!state.radio || state.current < state.queue.length - 2) return;
+  const seed = state.queue[state.queue.length - 1];
+  try {
+    const more = await api(`/radio?track_id=${seed.id}&limit=25&exclude=${state.queue.slice(-200).map((t) => t.id).join(",")}`);
+    const ids = more.tracks.map((t) => t.id).filter((id) => id !== seed.id);
+    if (ids.length) {
+      const q = await api("/queue", { method: "PUT", body: { track_ids: [...state.queue.map((t) => t.id), ...ids], current: state.current } });
+      state.queue = q.tracks;
+    }
+  } catch {}
+});
+
+// ---------- selection: bulk actions ----------
+function selectionBar(opts) {
+  const bar = $("#selbar"), n = state.selected.size;
+  if (!bar) return;
+  bar.hidden = !n;
+  if (!n) return bar.replaceChildren();
+  const ids = () => [...state.selected];
+  const rateAll = (body) => async () => { await api("/ratings", { method: "POST", body: { track_ids: ids(), ...body } }); show(state.view, state.viewArg); };
+  bar.replaceChildren(el("strong", {}, `${n} selected`),
+    el("button", { onclick: () => setQueue([...state.queue.map((t) => t.id), ...ids()], state.current) }, "Add to queue"),
+    el("button", { onclick: rateAll({ loved: true }) }, "❤ Favourite"),
+    el("select", { onchange: (e) => { if (e.target.value !== "") rateAll({ rating: Number(e.target.value) })(); } },
+      el("option", { value: "" }, "Rate…"), ...[5, 4, 3, 2, 1].map((k) => el("option", { value: k }, "★".repeat(k))), el("option", { value: 0 }, "No rating")),
+    ...(state.playlists.length ? [el("select", { onchange: async (e) => {
+      if (!e.target.value) return;
+      await api(`/playlists/${e.target.value}/tracks`, { method: "POST", body: { track_ids: ids() } }); loadPlaylists(); e.target.value = "";
+    } }, el("option", { value: "" }, "Add to playlist…"), ...state.playlists.map((p) => el("option", { value: p.id }, p.name)))] : []),
+    ...(state.features.tagging ? [el("button", { onclick: () => openBulkEdit(ids()) }, "✎ Edit tags…")] : []),
+    el("button", { onclick: () => openRename(ids()) }, "Rename files…"),
+    el("button", { class: "small", onclick: () => show(state.view, state.viewArg) }, "✕"));
+  void opts;
+}
+
+function dialog(title, ...body) {
+  const card = $("#tagger-card");
+  card.replaceChildren(el("h3", {}, title), ...body);
+  $("#tagger").hidden = false;
+  return () => { $("#tagger").hidden = true; card.replaceChildren(); };
+}
+
+function openBulkEdit(ids) {
+  const FIELDS = [["artist", "Artist"], ["albumartist", "Album artist"], ["album", "Album"], ["genre", "Genre"], ["date", "Year"]];
+  const inputs = {};
+  const msg = el("p", { class: "hint" }, "Only the fields you tick are changed. Everything can be undone in Tools → Bulk changes & undo.");
+  const rows = FIELDS.map(([f, label]) => {
+    const tick = el("input", { type: "checkbox" }), input = el("input", { placeholder: label });
+    input.addEventListener("input", () => { tick.checked = true; });
+    inputs[f] = [tick, input];
+    return el("label", { class: "toggle-line" }, tick, el("span", {}, label), input);
+  });
+  const close = dialog(`Edit tags of ${ids.length} songs`, msg, ...rows,
+    el("div", { class: "row" },
+      el("button", { class: "primary", onclick: async () => {
+        const values = Object.fromEntries(Object.entries(inputs).filter(([, [t]]) => t.checked).map(([f, [, i]]) => [f, i.value.trim() || null]));
+        if (!Object.keys(values).length) { msg.textContent = "Tick at least one field."; return; }
+        msg.textContent = "Writing tags…";
+        try {
+          const r = await api("/tagging/bulk", { method: "POST", body: { track_ids: ids, values } });
+          close(); alert(`${r.changed} songs changed${r.failed ? `, ${r.failed} failed (${r.errors[0]?.error ?? ""})` : ""}.`);
+          show(state.view, state.viewArg);
+        } catch (e) { msg.className = "error"; msg.textContent = e.message; }
+      } }, "Apply"),
+      el("button", { onclick: () => close() }, "Cancel")));
+}
+
+function openRename(ids) {
+  const pattern = el("input", { value: localStorage.getItem("rename-pattern") ?? "{albumartist}/{album}/{track:02} {title}" });
+  const list = el("div", { class: "import-list" }), msg = el("p", { class: "hint" });
+  const apply = el("button", { class: "primary", disabled: "" }, "Rename");
+  const preview = async () => {
+    apply.disabled = true;
+    try {
+      const r = await api("/library/rename/preview", { method: "POST", body: { track_ids: ids, pattern: pattern.value } });
+      msg.className = "hint"; msg.textContent = `${r.ok} of ${r.total} files will be renamed.`;
+      list.replaceChildren(...r.items.slice(0, 200).map((i) => el("div", { class: "imp" + (i.status === "ok" ? "" : " miss") },
+        el("small", {}, i.old_rel ?? i.old), el("span", {}, i.status === "ok" ? "→ " + i.new_rel : `(${i.status})`))));
+      apply.disabled = !r.ok;
+    } catch (e) { msg.className = "error"; msg.textContent = e.message; list.replaceChildren(); }
+  };
+  let timer; pattern.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(preview, 300); });
+  apply.addEventListener("click", async () => {
+    apply.disabled = true; localStorage.setItem("rename-pattern", pattern.value);
+    const r = await api("/library/rename", { method: "POST", body: { track_ids: ids, pattern: pattern.value } });
+    close(); alert(`${r.moved} files renamed${r.errors.length ? `, ${r.errors.length} failed` : ""}. Undo in Tools → Bulk changes & undo.`);
+    show(state.view, state.viewArg);
+  });
+  const close = dialog(`Rename ${ids.length} files from their tags`,
+    el("p", { class: "hint" }, "Fields: {albumartist} {artist} {album} {title} {track} {track:02} {disc} {year} {genre}. “/” makes folders. Files stay inside their music folder, nothing is overwritten, .lrc lyrics move along."),
+    pattern, msg, list, el("div", { class: "row" }, apply, el("button", { onclick: () => close() }, "Cancel")));
+  preview();
+}
+
+async function showChanges() {
+  $("#view-title").textContent = "Bulk changes & undo";
+  const renames = await api("/library/renames");
+  const tags = state.features.tagging ? await api("/tagging/batches") : [];
+  const when = (ts) => new Date(ts * 1000).toLocaleString();
+  $("#content").replaceChildren(el("div", { class: "insights" },
+    el("section", { class: "card-sec" }, el("h4", {}, "Tag changes on many songs"),
+      !state.features.tagging ? el("p", { class: "hint" }, "Turn on Tagging in Settings → Features to edit tags.") :
+      tags.length ? el("ul", { class: "health" }, ...tags.map((b) => el("li", {},
+        `${when(b.at)} · ${b.songs} songs · ${Object.entries(b.sample).map(([k, v]) => `${k} → ${v ?? "(empty)"}`).join(", ")}  `,
+        b.reverted >= b.songs ? el("small", { class: "hint" }, "undone") : el("button", { class: "small", onclick: async () => {
+          const r = await api(`/tagging/batches/${b.batch}/revert`, { method: "POST", body: { force: false } });
+          alert(`${r.reverted} songs restored${r.errors.length ? `; ${r.errors.length} changed since (use Tag history to force)` : ""}.`); showChanges();
+        } }, "Undo")))) : el("p", { class: "hint" }, "None yet. Select songs (tick boxes) → Edit tags…")),
+    el("section", { class: "card-sec" }, el("h4", {}, "File renames"),
+      renames.length ? el("ul", { class: "health" }, ...renames.map((b) => el("li", {}, `${when(b.at)} · ${b.files} files  `,
+        b.undone >= b.files ? el("small", { class: "hint" }, "undone") : el("button", { class: "small", onclick: async () => {
+          const r = await api(`/library/renames/${b.batch}/undo`, { method: "POST" });
+          alert(`${r.restored} files moved back${r.errors.length ? `; ${r.errors.length} couldn't` : ""}.`); showChanges();
+        } }, "Undo")))) : el("p", { class: "hint" }, "None yet. Select songs → Rename files…"))));
+}
+
+// ---------- library health extras ----------
+function brokenBox() {
+  const box = el("div");
+  api("/library/broken").then((list) => {
+    if (!list.length) return;
+    box.append(el("details", {}, el("summary", {}, `Files that can't be read: ${list.length}`),
+      el("p", { class: "hint" }, "Damaged or not really audio. They're skipped; repair or delete them yourself (NoTrackTunes never deletes files on its own)."),
+      el("ul", { class: "health" }, ...list.map((f) => el("li", {}, f.path, el("small", { class: "hint" }, "  " + f.error))))));
+  }).catch(() => {});
+  return box;
+}
+async function findCovers() {
+  const close = dialog("Find missing covers", el("p", { class: "hint" }, "Looking up albums on MusicBrainz (about one per second)…"), el("p", { id: "cover-progress" }));
+  await api("/library/covers/find", { method: "POST", body: {} });
+  const poll = setInterval(async () => {
+    const s = await api("/library/covers");
+    const p = $("#cover-progress");
+    if (!p) return clearInterval(poll);
+    p.textContent = `${s.done} of ${s.total} albums checked · ${s.saved} covers saved`;
+    if (!s.running) { clearInterval(poll); p.append(el("br"), el("button", { onclick: () => { close(); show("insights", { tab: "library" }); } }, "Done")); }
+  }, 1500);
+}
+
+// ---------- audiobooks: resume + chapters ----------
+const LONG = 20 * 60;   // songs this long remember their position (audiobooks, mixes)
+let resumeSaved = 0;
+function saveResume() {
+  const t = state.queue[state.current];
+  if (!t || !audio.src || !audio.currentTime) return;
+  if (t.episode) return api(`/podcasts/episodes/${t.episode}/position`, { method: "PUT", body: { position: audio.currentTime } }).catch(() => {});
+  if (!t.src && (t.duration ?? 0) >= LONG) {
+    api(`/tracks/${t.id}/resume`, { method: "PUT", body: { position: audio.currentTime } }).catch(() => {});
+    $("#nav-continue").hidden = false;
+  }
+}
+audio.addEventListener("timeupdate", () => { if (Date.now() - resumeSaved > 15000) { resumeSaved = Date.now(); saveResume(); } });
+audio.addEventListener("pause", saveResume);
+addEventListener("pagehide", saveResume);
+let chapters = [];
+async function loadChapters(t) {
+  chapters = []; $("#chapters-btn").hidden = true;
+  if (t.src || (t.duration ?? 0) < LONG) return;
+  try { chapters = await api(`/tracks/${t.id}/chapters`); } catch { chapters = []; }
+  $("#chapters-btn").hidden = chapters.length < 2;
+}
+$("#chapters-btn").addEventListener("click", (ev) => {
+  ev.stopPropagation(); document.querySelector(".menu")?.remove();
+  const cur = chapters.findLastIndex((c) => c.start <= audio.currentTime + 0.5);
+  const menu = el("div", { class: "menu scroll" }, ...chapters.map((c, i) => el("button", { class: i === cur ? "sel" : "",
+    onclick: () => { audio.currentTime = c.start; menu.remove(); } }, c.title, el("small", {}, fmtTime(c.start)))));
+  menu.style.right = "12px"; menu.style.bottom = "80px";
+  document.body.append(menu);
+  setTimeout(() => document.addEventListener("click", () => menu.remove(), { once: true }));
+});
+
+// ---------- sleep timer ----------
+const sleepT = { until: null, endOfSong: false, timer: null, fade: null };
+function cancelSleep() {
+  clearTimeout(sleepT.timer); clearInterval(sleepT.fade);
+  Object.assign(sleepT, { until: null, endOfSong: false, timer: null, fade: null });
+  applyVolume(); $("#sleep-btn").textContent = "🌙"; $("#sleep-btn").classList.remove("on");
+}
+function setSleep(minutes) {
+  cancelSleep();
+  if (minutes === "song") { sleepT.endOfSong = true; $("#sleep-btn").textContent = "🌙 song"; $("#sleep-btn").classList.add("on"); return; }
+  sleepT.until = Date.now() + minutes * 60000;
+  $("#sleep-btn").classList.add("on");
+  const tick = () => {
+    const left = sleepT.until - Date.now();
+    if (left <= 0) { audio.pause(); cancelSleep(); return; }
+    $("#sleep-btn").textContent = `🌙 ${Math.ceil(left / 60000)}′`;
+    if (left < 30000) audio.volume = Math.max(0, userVolume * rgFactor * (left / 30000));   // fade out over the last 30 s
+    sleepT.timer = setTimeout(tick, left < 30000 ? 250 : 5000);
+  };
+  tick();
+}
+audio.addEventListener("ended", () => { if (sleepT.endOfSong) { cancelSleep(); setTimeout(() => audio.pause(), 0); } }, true);
+$("#sleep-btn").addEventListener("click", (ev) => {
+  ev.stopPropagation(); document.querySelector(".menu")?.remove();
+  const item = (label, fn) => el("button", { onclick: () => { menu.remove(); fn(); } }, label);
+  const menu = el("div", { class: "menu" }, el("small", {}, "Stop playing…"),
+    ...[15, 30, 45, 60, 90].map((m) => item(`in ${m} minutes`, () => setSleep(m))),
+    item("at the end of this song", () => setSleep("song")),
+    ...(sleepT.until || sleepT.endOfSong ? [item("Turn off the timer", cancelSleep)] : []));
+  const r = ev.target.getBoundingClientRect();
+  menu.style.left = Math.min(r.left, innerWidth - 220) + "px"; menu.style.bottom = (innerHeight - r.top + 6) + "px";
+  document.body.append(menu);
+  setTimeout(() => document.addEventListener("click", () => menu.remove(), { once: true }));
+});
+
+// ---------- podcasts ----------
+async function showPodcasts(arg) {
+  $("#view-title").textContent = "Podcasts";
+  const content = $("#content"), actions = $("#actions");
+  const url = el("input", { type: "url", placeholder: "Feed link, e.g. https://example.com/podcast.rss" });
+  const msg = el("span", { class: "hint" });
+  const opml = el("input", { type: "file", accept: ".opml,.xml", hidden: "" });
+  opml.addEventListener("change", async () => {
+    if (!opml.files[0]) return;
+    msg.textContent = "Importing…";
+    try { const r = await api("/podcasts", { method: "POST", body: { opml: await opml.files[0].text() } });
+      msg.textContent = `${r.added} added${r.failed.length ? `, ${r.failed.length} failed` : ""}`; showPodcasts(); }
+    catch (e) { msg.textContent = e.message; }
+  });
+  actions.append(url, el("button", { class: "primary", onclick: async () => {
+    if (!url.value.trim()) return;
+    msg.textContent = "Fetching the feed…";
+    try { const p = await api("/podcasts", { method: "POST", body: { url: url.value.trim() } }); showPodcasts({ podcast: p.id }); }
+    catch (e) { msg.textContent = e.message; }
+  } }, "Subscribe"), el("button", { onclick: () => opml.click() }, "Import OPML"), opml, msg);
+  const pods = await api("/podcasts");
+  const pid = arg?.podcast ?? null;
+  const p = pods.find((x) => x.id === pid);
+  const eps = await api(`/podcasts/episodes?limit=200${pid ? `&podcast_id=${pid}` : ""}`);
+  const side = el("nav", { class: "pod-list" },
+    el("button", { class: pid ? "" : "active", onclick: () => showPodcasts() }, "All new episodes"),
+    ...pods.map((x) => el("button", { class: x.id === pid ? "active" : "", onclick: () => showPodcasts({ podcast: x.id }) },
+      x.title ?? x.url, el("small", {}, x.error ? "⚠ " + x.error : `${x.unplayed} unplayed`))));
+  const playEp = (e) => {
+    state.queue = [{ id: -e.id, episode: e.id, title: e.title, artist: e.podcast, album: "", duration: e.duration, position: e.position,
+                     src: `/api/podcasts/episodes/${e.id}/stream`, cover: null }];
+    state.radio = null; playIndex(0);
+  };
+  const rows = eps.map((e) => el("div", { class: "episode" + (e.played ? " played" : "") },
+    el("div", {}, el("strong", {}, e.title ?? "Episode"), el("small", {}, [!pid && e.podcast, e.published && new Date(e.published * 1000).toLocaleDateString(),
+      e.duration && fmtTime(e.duration), e.position > 0 && !e.played && `⏯ ${fmtTime(e.position)}`, e.played && "✓ played"].filter(Boolean).join(" · ")),
+      e.description ? el("details", {}, el("summary", {}, "About"), el("p", { class: "hint" }, e.description)) : ""),
+    el("div", { class: "row" },
+      e.downloaded ? el("button", { onclick: () => playEp(e) }, "▶ Play")
+        : e.status === "downloading" ? el("small", { class: "hint" }, "downloading…")
+        : el("button", { onclick: async () => { await api(`/podcasts/episodes/${e.id}/download`, { method: "POST" }); setTimeout(() => showPodcasts(arg), 1500); } }, "⬇ Download"),
+      e.status?.startsWith("failed") ? el("small", { class: "error" }, e.status) : "",
+      el("button", { class: "small", title: e.played ? "Mark as not played" : "Mark as played", onclick: async () => {
+        await api(`/podcasts/episodes/${e.id}/position`, { method: "PUT", body: { position: 0, played: !e.played } }); showPodcasts(arg); } }, e.played ? "↺" : "✓"),
+      e.downloaded ? el("button", { class: "small", title: "Delete the downloaded file", onclick: async () => {
+        await api(`/podcasts/episodes/${e.id}/file`, { method: "DELETE" }); showPodcasts(arg); } }, "🗑") : "")));
+  const head = p ? el("div", { class: "row" }, el("h3", {}, p.title ?? p.url),
+    el("label", { class: "toggle-line" }, (() => { const b = el("input", { type: "checkbox", ...(p.auto_download ? { checked: "" } : {}) });
+      b.addEventListener("change", () => api(`/podcasts/${p.id}/auto`, { method: "PUT", body: { auto_download: b.checked } })); return b; })(),
+      el("span", {}, "Download new episodes automatically")),
+    el("button", { onclick: async () => { msg.textContent = "Checking…"; try { await api(`/podcasts/${p.id}/refresh`, { method: "POST" }); } catch (e) { msg.textContent = e.message; } showPodcasts(arg); } }, "↻ Check now"),
+    el("button", { onclick: async () => { if (confirm(`Unsubscribe from “${p.title}”? Downloaded episodes are deleted.`)) { await api(`/podcasts/${p.id}`, { method: "DELETE" }); showPodcasts(); } } }, "Unsubscribe")) : "";
+  content.replaceChildren(el("div", { class: "podcasts" }, side, el("div", {}, head,
+    pods.length ? (rows.length ? el("div", {}, ...rows) : el("p", { class: "empty" }, "No episodes.")) :
+      el("p", { class: "empty" }, "No podcasts yet. Paste a podcast's feed (RSS) link above, or import an OPML file exported from your current podcast app. Feeds are checked every 6 hours."))));
+}
+
 async function boot() {
   const status = await fetch("/api/status").then((r) => r.json());
   setUserVolume(localStorage.getItem("volume") ?? 1);
@@ -1631,8 +2009,11 @@ async function boot() {
   $("#nav-taghistory").hidden = !state.features.tagging;
   $("#nav-recs").hidden = !state.features.recommendations;
   $("#nav-sync").hidden = !state.features.sync;
+  $("#nav-podcasts").hidden = !state.features.podcasts;
+  api("/resume").then((r) => { $("#nav-continue").hidden = !r.length; }).catch(() => {});
   if (state.features.scrobbling) { loadScrobbleStatus(); setInterval(loadScrobbleStatus, 60000); }
-  const external = Object.entries(state.features).filter(([, on]) => on).map(([k]) => k);
+  const LOCAL = ["watch_folders", "sonos", "multiroom", "uploads", "sync"];
+  const external = Object.entries(state.features).filter(([k, on]) => on && !LOCAL.includes(k)).map(([k]) => k);
   $("#privacy").textContent = external.length
     ? `🌐 External features on: ${external.join(", ")}`
     : "🔒 Offline mode: no external connections";

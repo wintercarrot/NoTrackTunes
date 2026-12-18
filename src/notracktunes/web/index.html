@@ -31,6 +31,9 @@
       <button data-view="albums">Albums</button>
       <button data-view="genres">Genres</button>
       <button data-view="queue">Queue</button>
+      <button data-view="favourites">❤ Favourites</button>
+      <button data-view="continue" id="nav-continue" hidden>Continue listening</button>
+      <button data-view="podcasts" id="nav-podcasts" hidden>🎙 Podcasts</button>
       <button data-view="recs" id="nav-recs" hidden>For you</button>
       <button data-view="insights">Insights</button>
     </nav>
@@ -39,6 +42,7 @@
         <button data-view="downloads" id="nav-downloads" hidden>Downloads</button>
         <button data-view="duplicates">Duplicates</button>
         <button data-view="taghistory" id="nav-taghistory" hidden>Tag history</button>
+        <button data-view="changes">Bulk changes &amp; undo</button>
         <button data-view="sync" id="nav-sync" hidden>Sync</button>
         <button id="scan">Rescan library</button>
         </nav>
@@ -70,6 +74,7 @@
     <div id="lyrics-body"></div></aside>
   <footer id="player">
     <img id="np-cover" alt="" hidden>
+    <button id="np-love" class="small" title="Favourite" hidden>♡</button>
     <div id="now-playing"><strong id="np-title">Nothing playing</strong><span id="np-artist"></span>
       <button id="resume" class="small" hidden></button></div>
     <div id="controls">
@@ -84,6 +89,8 @@
     </div>
     <div id="output-wrap">
       <input id="volume" type="range" min="0" max="1" step="0.01" value="1" title="Volume">
+      <button id="chapters-btn" class="small" title="Chapters" hidden>📖</button>
+      <button id="sleep-btn" class="small" title="Sleep timer">🌙</button>
       <button id="lyrics-btn" class="small" title="Lyrics (from your files)">🎤</button>
       <button id="sound-btn" class="small" title="Equalizer & sound">🎚</button>
       <button id="output" title="Choose where to play">🔊 This browser</button>

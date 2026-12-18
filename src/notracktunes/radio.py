@@ -84,7 +84,8 @@ def mix(db: Database, *, track_id: int | None = None, artist: str | None = None,
         if together.get(r["id"]):
             s += min(4.0, 1 + together[r["id"]] ** 0.5)
         if s <= 0:
-            continue
+            # nothing in common: only used to keep the radio going when the library has little similar music
+            s = -10 + rng.random()
         s += r["loved"] * 1.5 + max(0, (r["rating"] or 0) - 3) * 0.75
         if r["rating"] and r["rating"] <= 2:
             s -= 2
@@ -100,7 +101,10 @@ def mix(db: Database, *, track_id: int | None = None, artist: str | None = None,
         per_artist[fold(by_id[track_id]["artist"] or "")] += 1
         last = fold(by_id[track_id]["artist"] or "")
     cap = max(3, limit // 5) if (track_id is not None or genre) else limit
-    pool = [r for _, r in scored if r["id"] not in {t["id"] for t in out}]
+    similar = [r for sc, r in scored if sc > -5 and r["id"] not in {t["id"] for t in out}]
+    filler = [r for sc, r in scored if sc <= -5]
+    # Keep it "like this": filler songs only if fewer than 10 similar ones exist.
+    pool = similar + (filler[: max(0, limit - len(similar) - len(out))] if len(similar) < 10 else [])
     while pool and len(out) < limit:
         pick = None
         for i, r in enumerate(pool[:40]):

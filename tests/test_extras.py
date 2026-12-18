@@ -77,10 +77,10 @@ def test_radio_prefers_similar(tmp_path, lib):
     from notracktunes.radio import mix
     r = mix(db, track_id=tid(db, "Song A1"), limit=10, rng=random.Random(1))
     titles = [t["title"] for t in r["tracks"]]
-    assert titles[0] == "Song A1" and "Song C1" not in titles   # Jazz shares nothing with the seed
-    assert set(titles) >= {"Song A2", "Song B1"}
+    assert titles[0] == "Song A1" and set(titles[1:3]) == {"Song A2", "Song B1"}
+    assert titles.index("Song C1") > 2   # Jazz shares nothing: only filler, after the similar songs (tiny library)
     g = c.get("/api/radio", params={"genre": "pop"}).json()
-    assert {t["title"] for t in g["tracks"]} == {"Song D1", "Song D2"} and g["title"] == "Radio: pop"
+    assert {t["title"] for t in g["tracks"][:2]} == {"Song D1", "Song D2"} and g["title"] == "Radio: pop"
     ex = c.get("/api/radio", params={"track_id": tid(db, "Song A1"), "exclude": str(tid(db, "Song A2"))}).json()
     assert "Song A2" not in [t["title"] for t in ex["tracks"]]
     assert c.get("/api/radio", params={"artist": "Nobody"}).json()["tracks"] == []
