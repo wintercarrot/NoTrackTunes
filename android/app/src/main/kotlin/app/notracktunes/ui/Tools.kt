@@ -74,6 +74,7 @@ sealed interface Tool {
     data class Tags(val track: Track) : Tool
     data class SmartEdit(val id: Int?) : Tool
     data object Insights : Tool
+    data object Sound : Tool
 }
 
 // ---- tiny JSON helpers (tool screens talk to the API untyped) ----
@@ -95,6 +96,7 @@ fun ToolScreen(vm: MainViewModel, tool: Tool, onClose: () -> Unit) {
             is Tool.Tags -> TagScreen(vm, tool.track, onClose)
             is Tool.SmartEdit -> SmartEditScreen(vm, tool.id, onClose)
             Tool.Insights -> InsightsScreen(vm, onClose)
+            Tool.Sound -> SoundScreen(onClose)
         }
     }
 }
@@ -690,6 +692,74 @@ private fun InsightsScreen(vm: MainViewModel, onClose: () -> Unit) {
                         Spacer(Modifier.height(24.dp))
                     }
                 }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- equalizer & sound
+
+@Composable
+private fun SoundScreen(onClose: () -> Unit) {
+    val context = LocalContext.current
+    val S = app.notracktunes.playback.Sound
+    val current = remember { S.currentOutput(context) }
+    var output by remember { mutableStateOf(current) }
+    var p by remember(output) { mutableStateOf(S.get(context, output)) }
+    fun save(n: app.notracktunes.playback.SoundProfile) { p = n; S.put(context, output, n) }
+    Column(Modifier.fillMaxSize()) {
+        BackTitle("Equalizer & sound", onBack = onClose)
+        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            item {
+                Hint("Each output has its own settings, so headphones and speaker can sound different. Changes apply right away (mono from the next song).")
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    S.OUTPUTS.forEach { (k, l) ->
+                        FilterChip(output == k, { output = k }, label = { Text(if (k == current) "$l •" else l, maxLines = 1) })
+                    }
+                }
+                Hint("• = playing there now")
+            }
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Equalizer", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    androidx.compose.material3.Switch(p.eq, { save(p.copy(eq = it)) })
+                }
+            }
+            if (p.eq) {
+                item {
+                    androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(app.notracktunes.playback.PRESETS.keys.toList()) { name ->
+                            FilterChip(p.preset == name, { save(p.copy(preset = name, gains = app.notracktunes.playback.PRESETS.getValue(name))) }, label = { Text(name) })
+                        }
+                    }
+                }
+                itemsIndexed(app.notracktunes.playback.BANDS) { i, hz ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (hz >= 1000) "${hz / 1000}k" else "$hz", Modifier.width(44.dp), style = MaterialTheme.typography.labelMedium)
+                        androidx.compose.material3.Slider(p.gains.getOrElse(i) { 0f }, { v ->
+                            save(p.copy(preset = "Custom", gains = p.gains.toMutableList().also { it[i] = Math.round(v * 2) / 2f }))
+                        }, valueRange = -12f..12f, modifier = Modifier.weight(1f))
+                        Text("%+.1f".format(p.gains.getOrElse(i) { 0f }), Modifier.width(48.dp), style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+            item {
+                HorizontalDivider()
+                Text("Bass boost", style = MaterialTheme.typography.titleSmall)
+                androidx.compose.material3.Slider(p.bass.toFloat(), { save(p.copy(bass = it.toInt())) }, valueRange = 0f..1000f)
+                Text("Volume boost", style = MaterialTheme.typography.titleSmall)
+                androidx.compose.material3.Slider(p.boost.toFloat(), { save(p.copy(boost = it.toInt())) }, valueRange = 0f..1000f)
+                Hint("Makes quiet recordings louder (up to +10 dB). Careful with headphones.")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Playback speed ${"%.2f".format(p.speed)}×", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                    if (p.speed != 1f) TextButton(onClick = { save(p.copy(speed = 1f)) }) { Text("Reset") }
+                }
+                androidx.compose.material3.Slider(p.speed, { save(p.copy(speed = Math.round(it * 20) / 20f)) }, valueRange = 0.5f..2f)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) { Text("Mono", style = MaterialTheme.typography.titleSmall); Hint("Both ears hear everything (e.g. one earbud).") }
+                    androidx.compose.material3.Switch(p.mono, { save(p.copy(mono = it)) })
+                }
+                Spacer(Modifier.height(24.dp))
             }
         }
     }

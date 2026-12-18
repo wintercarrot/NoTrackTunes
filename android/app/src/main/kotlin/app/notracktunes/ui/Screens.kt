@@ -663,7 +663,10 @@ fun MoreTab(vm: MainViewModel, settings: ServerSettings, player: PlayerConnectio
             Text("Playing the music stored on this phone. Nothing is sent anywhere.")
             vm.stats?.let { Text("${it.tracks} tracks found on this phone") }
             OutlinedButton(onClick = { vm.refreshAll() }, Modifier.fillMaxWidth()) { Text("Rescan phone") }
-            Group("Sound") { VolumeLeveling() }
+            Group("Sound") {
+                OutlinedButton(onClick = { vm.tool = Tool.Sound }, Modifier.fillMaxWidth()) { Text("🎚 Equalizer & sound") }
+                VolumeLeveling()
+            }
             Button(onClick = { vm.disconnect() }, Modifier.fillMaxWidth()) { Text("Connect to a NoTrackTunes server") }
             Text("With a server you also get playlists, syncing, remote control between devices, tagging and downloads.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -699,7 +702,10 @@ fun MoreTab(vm: MainViewModel, settings: ServerSettings, player: PlayerConnectio
                 OutlinedButton(onClick = { vm.downloadAll() }, Modifier.fillMaxWidth()) { Text("Download whole library") }
                 if (downloaded.isNotEmpty()) TextButton(onClick = { vm.removeDownloads() }) { Text("Remove downloaded songs from this phone") }
             }
-            Group("Sound") { VolumeLeveling() }
+            Group("Sound") {
+                OutlinedButton(onClick = { vm.tool = Tool.Sound }, Modifier.fillMaxWidth()) { Text("🎚 Equalizer & sound") }
+                VolumeLeveling()
+            }
             Group("Advanced", collapsed = true) {
                 if (settings.baseUrl.startsWith("http://")) Text(
                     "⚠ Unencrypted http. That's fine over WireGuard, Tailscale or your own Wi-Fi, because the VPN or network protects it. " +

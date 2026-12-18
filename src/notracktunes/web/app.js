@@ -1375,6 +1375,78 @@ function gainFor(t) {
   if (peak) f = Math.min(f, 1 / peak);  // never clip
   return Math.min(1, f);                // the browser can't amplify above 100 %
 }
+// ---------- equalizer & sound (Web Audio, settings stored in this browser only) ----------
+const EQ_BANDS = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+const EQ_PRESETS = {
+  "Flat": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "Bass boost": [6, 5, 4, 2, 0, 0, 0, 0, 0, 0], "Treble boost": [0, 0, 0, 0, 0, 1, 2, 4, 5, 6],
+  "Vocal": [-2, -2, -1, 1, 3, 4, 3, 1, 0, -1], "Rock": [4, 3, 2, 0, -1, -1, 1, 2, 3, 4], "Pop": [-1, 0, 2, 3, 4, 3, 1, 0, -1, -1],
+  "Jazz": [3, 2, 1, 2, -1, -1, 0, 1, 2, 3], "Classical": [4, 3, 2, 1, -1, -1, 0, 2, 3, 4], "Electronic": [5, 4, 1, 0, -2, 1, 0, 1, 4, 5],
+  "Loudness": [5, 4, 2, 0, -1, 0, 0, 2, 4, 5], "Podcast / speech": [-4, -3, -1, 1, 3, 4, 4, 2, 0, -2],
+};
+const SOUND_DEFAULT = { eq: false, preset: "Flat", gains: EQ_PRESETS.Flat, bass: 0, boost: 0, speed: 1, mono: false };
+let sound = { ...SOUND_DEFAULT, ...(JSON.parse(localStorage.getItem("sound") || "{}")) };
+let graph = null;   // built only once some effect is used (Web Audio takes over the <audio> output for good)
+const soundActive = () => sound.eq || sound.bass > 0 || sound.boost > 0 || sound.mono;
+function buildGraph() {
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const src = ctx.createMediaElementSource(audio);
+  const filters = EQ_BANDS.map((f) => { const n = ctx.createBiquadFilter(); n.type = "peaking"; n.frequency.value = f; n.Q.value = 1.4; return n; });
+  const bass = ctx.createBiquadFilter(); bass.type = "lowshelf"; bass.frequency.value = 110;
+  const mono = ctx.createGain(); mono.channelCount = 1; mono.channelCountMode = "explicit"; mono.channelInterpretation = "speakers";
+  const out = ctx.createGain();
+  let node = src; for (const f of filters) { node.connect(f); node = f; } node.connect(bass);
+  graph = { ctx, filters, bass, mono, out };
+  routeMono(); out.connect(ctx.destination);
+  audio.addEventListener("play", () => ctx.resume().catch(() => {}));
+}
+function routeMono() {
+  const { bass, mono, out } = graph;
+  try { bass.disconnect(); mono.disconnect(); } catch {}
+  if (sound.mono) { bass.connect(mono); mono.connect(out); } else bass.connect(out);
+}
+function applySound() {
+  localStorage.setItem("sound", JSON.stringify(sound));
+  audio.defaultPlaybackRate = audio.playbackRate = sound.speed;
+  audio.preservesPitch = true;
+  if (!graph && !soundActive()) return;
+  if (!graph) buildGraph();
+  graph.filters.forEach((f, i) => { f.gain.value = sound.eq ? (sound.gains[i] ?? 0) : 0; });
+  graph.bass.gain.value = sound.bass;
+  graph.out.gain.value = Math.pow(10, sound.boost / 20);
+  routeMono();
+  graph.ctx.resume().catch(() => {});
+}
+function openSound() {
+  const card = $("#tagger-card");
+  const close = () => { $("#tagger").hidden = true; card.replaceChildren(); };
+  const render = () => {
+    const range = (min, max, step, val, oninput) => { const r = el("input", { type: "range", min, max, step, value: val }); r.addEventListener("input", () => { oninput(Number(r.value)); applySound(); render2(); }); return r; };
+    const chk = (val, onchange) => { const c = el("input", { type: "checkbox", ...(val ? { checked: "" } : {}) }); c.addEventListener("change", () => { onchange(c.checked); applySound(); render(); }); return c; };
+    const labels = [];
+    const render2 = () => { for (const [node, fn] of labels) node.textContent = fn(); };
+    const lab = (fn) => { const s = el("span", { class: "hint" }, fn()); labels.push([s, fn]); return s; };
+    const bands = el("div", { class: "eq-bands" }, ...EQ_BANDS.map((f, i) => {
+      const r = range(-12, 12, 0.5, sound.gains[i] ?? 0, (v) => { sound.gains = [...sound.gains]; sound.gains[i] = v; sound.preset = "Custom"; });
+      r.classList.add("vert");
+      return el("div", { class: "eq-band" }, r, el("small", {}, f >= 1000 ? `${f / 1000}k` : String(f)));
+    }));
+    card.replaceChildren(el("h3", {}, "Equalizer & sound"),
+      el("p", { class: "hint" }, "For this browser / this app window. The phone app has its own settings (per speaker, headphones and Bluetooth)."),
+      el("label", { class: "toggle-line" }, chk(sound.eq, (v) => { sound.eq = v; }), " Equalizer"),
+      ...(sound.eq ? [el("div", { class: "row" }, ...Object.keys(EQ_PRESETS).map((name) => el("button", { class: name === sound.preset ? "primary small" : "small",
+        onclick: () => { sound.preset = name; sound.gains = [...EQ_PRESETS[name]]; applySound(); render(); } }, name))), bands] : []),
+      el("label", {}, "Bass boost ", lab(() => `+${sound.bass} dB`)), range(0, 12, 1, sound.bass, (v) => { sound.bass = v; }),
+      el("label", {}, "Volume boost ", lab(() => `+${sound.boost} dB`)), range(0, 10, 1, sound.boost, (v) => { sound.boost = v; }),
+      el("label", {}, "Playback speed ", lab(() => `${sound.speed.toFixed(2)}×`)), range(0.5, 2, 0.05, sound.speed, (v) => { sound.speed = v; }),
+      el("label", { class: "toggle-line" }, chk(sound.mono, (v) => { sound.mono = v; }), " Mono (both ears hear everything)"),
+      el("div", { class: "row" }, el("button", { onclick: () => { sound = { ...SOUND_DEFAULT }; applySound(); render(); } }, "Reset"), el("button", { onclick: close }, "Close")));
+  };
+  render();
+  $("#tagger").hidden = false;
+}
+$("#sound-btn").addEventListener("click", openSound);
+applySound();
+
 function applyVolume() { audio.volume = Math.max(0, Math.min(1, userVolume * rgFactor)); }
 function setUserVolume(v) { userVolume = Math.max(0, Math.min(1, Number(v))); applyVolume(); localStorage.setItem("volume", userVolume); }
 

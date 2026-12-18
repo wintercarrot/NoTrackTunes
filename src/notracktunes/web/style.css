@@ -172,3 +172,11 @@ a.button{display:inline-block;padding:6px 10px;border-radius:6px;background:var(
 .health{margin:6px 0 6px 18px;padding:0;font-size:13px}
 .card-sec details{margin-top:8px}
 .card-sec summary{cursor:pointer;color:var(--muted)}
+
+/* equalizer */
+.eq-bands{display:flex;gap:6px;justify-content:space-between;margin:10px 0 14px;height:170px}
+.eq-band{display:flex;flex-direction:column;align-items:center;gap:4px;flex:1}
+.eq-band small{color:var(--muted);font-size:11px}
+input[type=range].vert{writing-mode:vertical-lr;direction:rtl;height:140px;width:22px}
+.toggle-line{display:flex;align-items:center;gap:6px;margin:10px 0 4px;font-weight:600}
+#tagger-card{max-height:88vh;overflow:auto}

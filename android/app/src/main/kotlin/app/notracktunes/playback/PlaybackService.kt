@@ -58,12 +58,24 @@ class PlaybackService : MediaLibraryService() {
     private var lastSave = 0L
 
     private val app get() = application as NttApp
+    private var sound: SoundEngine? = null
+    private val soundPrefs = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> sound?.apply() }
+    private val outputs = object : android.media.AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(added: Array<out android.media.AudioDeviceInfo>?) { sound?.apply() }
+        override fun onAudioDevicesRemoved(removed: Array<out android.media.AudioDeviceInfo>?) { sound?.apply() }
+    }
 
     override fun onCreate() {
         super.onCreate()
         // content:// for music on the phone, http(s) via the authenticated client for the server.
         val dataSource = DefaultDataSource.Factory(this, OkHttpDataSource.Factory(app.http))
-        val player = ExoPlayer.Builder(this)
+        // Mono mixing has to be part of the audio pipeline (see Sound.kt).
+        val renderers = object : androidx.media3.exoplayer.DefaultRenderersFactory(this) {
+            override fun buildAudioSink(context: android.content.Context, enableFloatOutput: Boolean,
+                                        enableAudioTrackPlaybackParams: Boolean): androidx.media3.exoplayer.audio.AudioSink =
+                androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf(Sound.mixer)).build()
+        }
+        val player = ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(dataSource))
             .setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),
@@ -73,6 +85,10 @@ class PlaybackService : MediaLibraryService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
         player.addListener(listener)
+        // Equalizer & sound: per output (speaker / headphones / Bluetooth), re-applied when either changes.
+        sound = SoundEngine(this, player).also { it.apply() }
+        Sound.prefs(this).registerOnSharedPreferenceChangeListener(soundPrefs)
+        (getSystemService(AUDIO_SERVICE) as android.media.AudioManager).registerAudioDeviceCallback(outputs, null)
 
         val openApp = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -177,6 +193,9 @@ class PlaybackService : MediaLibraryService() {
         session?.player?.let { savePosition(it, force = true) }
         app.live.onCommand = null
         app.live.stop()
+        Sound.prefs(this).unregisterOnSharedPreferenceChangeListener(soundPrefs)
+        (getSystemService(AUDIO_SERVICE) as android.media.AudioManager).unregisterAudioDeviceCallback(outputs)
+        sound?.release(); sound = null
         scope.cancel()
         session?.run { player.release(); release() }
         session = null
@@ -246,6 +265,8 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private val listener = object : Player.Listener {
+        override fun onAudioSessionIdChanged(audioSessionId: Int) { sound?.apply() }
+
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             playedMs = 0; reported = false; startedAt = System.currentTimeMillis() / 1000.0
         }
