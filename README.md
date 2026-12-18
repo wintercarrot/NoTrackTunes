@@ -29,7 +29,8 @@ on your computer and your phone, and nothing leaves your devices unless you swit
 - 🧰 **Tools for your library.** Fix tags with MusicBrainz, find duplicates and missing covers, rename files,
   import playlists from Spotify & co., download music (YouTube, Soulseek) — each optional.
 - 🔊 **Speakers.** Sonos and Snapcast multi-room, controlled from any device.
-- 🌍 **English and German**, light/dark/black themes and accent colours.
+- 🎨 **Your look.** Three desktop layouts (Music app, Clear, Classic), light/dark (and black on the phone), any accent colour.
+- 🌍 **English and German.**
 
 ## Download
 
@@ -39,7 +40,7 @@ on your computer and your phone, and nothing leaves your devices unless you swit
 | **macOS** 13+ | [NoTrackTunes-macOS.zip](https://github.com/wintercarrot/NoTrackTunes/releases/latest/download/NoTrackTunes-macOS.zip) | Unzip, move to Applications. First start: right-click → Open (not notarized). |
 | **Windows** 10/11 | [NoTrackTunes-Windows.zip](https://github.com/wintercarrot/NoTrackTunes/releases/latest/download/NoTrackTunes-Windows.zip) | Unzip, run `notracktunes-desktop.exe`. |
 | **Linux** | [NoTrackTunes-Linux.tar.gz](https://github.com/wintercarrot/NoTrackTunes/releases/latest/download/NoTrackTunes-Linux.tar.gz) | Unpack, run `notracktunes-desktop`. |
-| **Server / NAS** | [Docker or Python](docs/guide.md#quick-start) | `uv tool install git+https://github.com/wintercarrot/NoTrackTunes` or `docker compose up -d`. |
+| **Server / NAS** | [Docker](docs/docker.md) · [Python](docs/guide.md#quick-start) | `docker pull ghcr.io/wintercarrot/notracktunes` or `uv tool install git+https://github.com/wintercarrot/NoTrackTunes`. |
 
 All downloads: [Releases](https://github.com/wintercarrot/NoTrackTunes/releases) (each with a SHA-256 checksum).
 
@@ -69,7 +70,7 @@ Details: [Privacy](docs/guide.md#privacy) · [Security](docs/guide.md#security)
 ## Documentation
 
 - 📖 **[Full guide](docs/guide.md)** — every feature, settings, configuration
-- 📱 [Android app](docs/guide.md#android-app) · 💻 [Desktop apps](docs/guide.md#desktop-apps) · 🔗 [Linked devices](docs/guide.md#linked-devices-stream-and-copy-between-your-computers)
+- 📱 [Android app](docs/guide.md#android-app) · 💻 [Desktop apps](docs/guide.md#desktop-apps) · 🐳 [Docker](docs/docker.md) · 🔗 [Linked devices](docs/guide.md#linked-devices-stream-and-copy-between-your-computers)
 - 🛠 [Architecture](docs/guide.md#architecture) · [Development](docs/guide.md#development) · [Roadmap](docs/guide.md#roadmap)
 
 ## Support

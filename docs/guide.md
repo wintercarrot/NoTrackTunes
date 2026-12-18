@@ -40,10 +40,13 @@ Your browser opens. On first start it asks for your music folder. Everything els
 ### Docker (server mode)
 
 ```sh
-export NTT_API_TOKEN=$(openssl rand -hex 32)
+echo "NTT_API_TOKEN=$(openssl rand -hex 32)" > .env
 cp docker-compose.example.yml docker-compose.yml   # edit your music path
 docker compose up -d
 ```
+
+Prebuilt image `ghcr.io/wintercarrot/notracktunes` (amd64 + arm64). Volumes, settings, phone pairing, reverse proxy,
+Sonos and updates: **[Docker guide](docker.md)**.
 
 ## Privacy
 
@@ -291,6 +294,7 @@ uv run pytest
 Done: everything above, including the cleaner UI, playlist import/export, tools on the phone, insights and the
 equalizer (sections below). Still open:
 
+- **First release v0.2.0** — downloads for Android, macOS, Windows, Linux and a Docker image.
 - **Crossfade** between songs (the equalizer/sound settings don't have it yet).
 - **iPhone app:** postponed (needs Xcode and an Apple ID).
 
@@ -307,7 +311,7 @@ bulk editing, library health fixes, phone folders, Sonos (sections below).
 - **Multiple users per server:** separate history, stats and playlists per family member.
 - **Automatic encrypted backups:** on a schedule, e.g. weekly to a USB drive.
 - **Update notice:** opt-in, off by default; only asks GitHub/F-Droid.
-- **Accessibility & languages:** screen-reader labels, larger text, translations (German first).
+- **Accessibility & more languages:** screen-reader labels, larger text, more translations (English and German are done).
 - **Widget with recent playlists**, podcast downloads to the phone, crossfade, bulk editing on the phone.
 
 ## License
@@ -484,7 +488,14 @@ from a song's long-press menu (MusicBrainz lookup incl. genre, or by hand; undo 
 The desktop apps look like a music app: the player sits at the top (controls, a centred display with title and
 progress), the sidebar has *Library → Recently added, Artists, Albums, Songs, Genres*, albums are big covers, and every
 album and artist has its own page (cover, Play / Shuffle / Radio, the songs; an artist's albums). The device menu says
-**This computer**. In a browser you get the compact classic layout; switch in ⚙ Settings → General → Look.
+**This computer**. In a browser you get the compact classic layout.
+
+**Look** (⚙ Settings → General → Look, saved per browser / app window):
+- **Layout:** *Music app* (above), *Clear* (the music look with less on screen: no track-number and play-count columns,
+  bigger rows, selection boxes, stars and ⋯ only on hover, bigger covers) or *Classic* (compact lists, player at the bottom).
+- **Theme:** System, Dark or Light. **Colour:** the layout's default, 8 colours or any own colour.
+
+The apps have the NoTrackTunes logo (green note) as their icon; the browser tab shows it too.
 
 ## Linked devices: stream and copy between your computers
 

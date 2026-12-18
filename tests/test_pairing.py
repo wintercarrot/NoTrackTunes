@@ -60,3 +60,11 @@ def test_https_port_requires_token_and_cert(tmp_path):
     from notracktunes.config import ConfigError
     with pytest.raises(ConfigError):
         Config(library_paths=(), https_port=8412).validate()
+
+
+def test_advertise_addresses(monkeypatch):
+    from notracktunes.pairing import local_addresses
+    monkeypatch.setenv("NTT_ADVERTISE_ADDRESSES", "192.168.1.50, nas.local, bad name;rm")
+    addrs = local_addresses()
+    assert addrs[:2] == ["192.168.1.50", "nas.local"]
+    assert "bad name;rm" not in addrs

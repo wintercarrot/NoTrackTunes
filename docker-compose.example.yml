@@ -1,24 +1,29 @@
+# Copy to docker-compose.yml, set your music path, then:
+#   echo "NTT_API_TOKEN=$(openssl rand -hex 32)" > .env && docker compose up -d
+# Full guide: docs/docker.md
 services:
   notracktunes:
-    build: .
+    image: ghcr.io/wintercarrot/notracktunes:latest   # or: build: .
+    restart: unless-stopped
     ports:
-      - "127.0.0.1:8411:8411"   # expose beyond localhost only behind a TLS reverse proxy
+      - "127.0.0.1:8411:8411"   # beyond localhost only behind a TLS reverse proxy, or use the HTTPS port below
+      # - "8412:8412"           # built-in HTTPS for phone pairing (set NTT_HTTPS_PORT)
     environment:
-      # NTT_FEATURE_DOWNLOADS: "true"
-      # NTT_FEATURE_TAGGING: "true"
-      # NTT_FEATURE_RECOMMENDATIONS: "true"
-      # NTT_LISTENBRAINZ_USER: "yourname"
-      # NTT_FEATURE_SYNC: "true"
+      NTT_API_TOKEN: "${NTT_API_TOKEN:?set NTT_API_TOKEN in .env (e.g. openssl rand -hex 32)}"
       # NTT_DEVICE_NAME: "nas"
-      # NTT_SYNCTHING_URL: "https://syncthing:8384"   # non-localhost must be https
-      # NTT_SYNCTHING_API_KEY: "${NTT_SYNCTHING_API_KEY}"
+      # NTT_HTTPS_PORT: "8412"            # self-signed cert in /data, pinned by the phone's QR pairing
+      # NTT_FEATURE_DOWNLOADS: "true"
+      # NTT_DOWNLOAD_PATH: "/music/Downloads"
+      # NTT_FEATURE_TAGGING: "true"
+      # NTT_FEATURE_LYRICS_ONLINE: "true"
+      # NTT_FEATURE_PODCASTS: "true"
       # NTT_FEATURE_SCROBBLING: "true"
       # NTT_LISTENBRAINZ_TOKEN: "${NTT_LISTENBRAINZ_TOKEN}"
-      NTT_API_TOKEN: "${NTT_API_TOKEN:?set NTT_API_TOKEN (e.g. openssl rand -hex 32)}"
+      # NTT_FEATURE_RECOMMENDATIONS: "true"
+      # NTT_LISTENBRAINZ_USER: "yourname"
     volumes:
-      - /path/to/your/music:/music:ro   # read-only: the core never modifies files
-                                        # (drop ":ro" if you enable downloads, tagging or sync)
-      - ntt-data:/data
+      - /path/to/your/music:/music:ro   # read-only is safest; drop ":ro" for downloads, tagging, uploads or bulk edits
+      - ntt-data:/data                  # database, settings (config.toml), covers cache, pairing certificate
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]

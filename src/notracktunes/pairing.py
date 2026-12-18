@@ -103,7 +103,12 @@ def local_addresses() -> list[str]:
         if str(ip) not in out:
             out.append(str(ip))
     # Private first (home network / VPN), public last.
-    return sorted(out, key=lambda a: (not ipaddress.ip_address(a).is_private, ipaddress.ip_address(a).version, a))
+    out = sorted(out, key=lambda a: (not ipaddress.ip_address(a).is_private, ipaddress.ip_address(a).version, a))
+    # NTT_ADVERTISE_ADDRESSES (comma-separated IPs/host names) come first: inside Docker the container only
+    # sees its own bridge address, so the host's LAN address has to be given.
+    extra = [a.strip() for a in os.environ.get("NTT_ADVERTISE_ADDRESSES", "").split(",") if a.strip()]
+    extra = [a for a in extra if re.fullmatch(r"[A-Za-z0-9.:-]{1,253}", a)]
+    return [*extra, *(a for a in out if a not in extra)]
 
 
 # ---- certificate -------------------------------------------------------------------------------
