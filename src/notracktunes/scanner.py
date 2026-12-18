@@ -21,11 +21,17 @@ from .db import Database
 log = logging.getLogger(__name__)
 
 AUDIO_EXTENSIONS = frozenset(
-    {".mp3", ".flac", ".ogg", ".oga", ".opus", ".m4a", ".mp4", ".aac", ".wav", ".aiff", ".aif", ".wv", ".ape"}
+    {".mp3", ".flac", ".ogg", ".oga", ".opus", ".m4a", ".mp4", ".aac", ".wav", ".aiff", ".aif", ".wv", ".ape",
+     ".wma", ".asf", ".mpc", ".tta", ".dsf", ".dff", ".m4b", ".alac", ".spx"}
 )
 MAX_TAG_LEN = 512
 _LEADING_INT = re.compile(r"^\s*(\d{1,6})")
 # Raw ID3 frames for containers where easy=True doesn't normalize (WAV, AIFF).
+# Other tag kinds without an "easy" mode use other key names: APEv2 (APE, WavPack, Musepack, TTA) and
+# ASF (WMA). Tried in order after the normal key.
+_ALT_KEYS = {"albumartist": ("album artist", "albumartist", "WM/AlbumArtist"), "tracknumber": ("track", "WM/TrackNumber"),
+             "discnumber": ("disc", "WM/PartOfSet"), "date": ("year", "WM/Year"), "album": ("WM/AlbumTitle",),
+             "artist": ("Author",), "title": ("Title",), "genre": ("WM/Genre",), "musicbrainz_trackid": ("MusicBrainz/Track Id",)}
 _ID3_FRAMES = {"title": "TIT2", "artist": "TPE1", "album": "TALB", "albumartist": "TPE2",
                "genre": "TCON", "date": "TDRC", "tracknumber": "TRCK", "discnumber": "TPOS"}
 
@@ -74,10 +80,14 @@ def read_tags(path: Path) -> dict:
             if isinstance(tags, ID3):
                 frame = tags.get(_ID3_FRAMES.get(key, ""))
                 return [str(t) for t in frame.text] if frame is not None and hasattr(frame, "text") else None
-            try:
-                return tags.get(key)
-            except Exception:
-                return None
+            for k in (key, *_ALT_KEYS.get(key, ())):
+                try:
+                    v = tags.get(k)
+                except Exception:
+                    v = None
+                if v:
+                    return [str(getattr(x, "value", x)) for x in v] if isinstance(v, list) else str(v)
+            return None
         meta.update(
             title=_clean_str(get("title")),
             artist=_clean_str(get("artist")),
