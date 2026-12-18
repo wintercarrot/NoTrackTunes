@@ -76,6 +76,7 @@ async function show(view, arg = null) {
   if (view === "smart") return showSmart(arg);
   if (view === "linked") return showLinked(arg);
   if (view === "search") return showSearch(arg);
+  if (view === "insights") return showInsights(arg);
   if (view === "smartedit") return editSmart(arg);
   const q = $("#search").value.trim();
 
@@ -990,6 +991,77 @@ $("#new-playlist").addEventListener("click", async () => {
   const name = prompt("Playlist name");
   if (name?.trim()) { const p = await api("/playlists", { method: "POST", body: { name } }); await loadPlaylists(); show("playlist", p.id); }
 });
+
+// ---------- insights (all computed on this computer) ----------
+const fmtHours = (s) => s >= 3600 ? `${Math.round(s / 360) / 10} h` : `${Math.round(s / 60)} min`;
+// Strict CSP forbids style="" attributes; CSSOM is fine.
+const sized = (node, prop, pct) => { node.style[prop] = `${pct}%`; return node; };
+function hbars(items, label, value, onclick) {
+  const max = Math.max(1, ...items.map(value));
+  return el("div", { class: "hbars" }, ...items.map((it) => el("div", { class: "hbar" + (onclick ? " link" : ""), ...(onclick ? { onclick: () => onclick(it) } : {}) },
+    el("span", { class: "hbar-label" }, label(it)), el("span", { class: "hbar-track" }, sized(el("span", { class: "hbar-fill" }), "width", (100 * value(it)) / max)),
+    el("span", { class: "hbar-n" }, String(value(it))))));
+}
+function cols(values, labels, title) {
+  const max = Math.max(1, ...values);
+  return el("div", { class: "cols", title: title ?? "" }, ...values.map((v, i) => el("div", { class: "col", title: `${labels[i]}: ${v}` },
+    sized(el("span", { class: "col-fill" }), "height", (100 * v) / max), el("small", {}, labels.length <= 24 ? labels[i] : ""))));
+}
+async function showInsights(arg) {
+  const tab = arg?.tab ?? "listening", period = arg?.period ?? "month";
+  $("#view-title").textContent = "Insights";
+  const content = $("#content");
+  const tabs = el("div", { class: "settings-tabs" }, ...[["listening", "Your listening"], ["library", "Your library"]].map(([k, l]) =>
+    el("button", { class: "settings-tab" + (k === tab ? " active" : ""), onclick: () => show("insights", { tab: k, period }) }, l)));
+  const card = (title, ...body) => el("section", { class: "card-sec" }, el("h4", {}, title), ...body);
+  const stat = (n, l) => el("div", { class: "stat" }, el("strong", {}, n), el("small", {}, l));
+  if (tab === "library") {
+    const r = await api("/stats/library");
+    const pct = (n) => r.tracks ? `${Math.round((100 * n) / r.tracks)}%` : "0%";
+    content.replaceChildren(el("div", { class: "insights" }, tabs,
+      el("div", { class: "stats-row" }, stat(r.tracks, "songs"), stat(r.artists, "artists"), stat(r.albums, "albums"), stat(r.genres, "genres"),
+        stat(fmtHours(r.seconds), "of music"), stat(`${Math.round(r.bytes / 1e9 * 10) / 10} GB`, "on disk"), stat(r.never_played, "never played")),
+      card("Quality", hbars(r.quality, (x) => x.name, (x) => x.tracks)),
+      card("Formats", hbars(r.formats, (x) => x.name.toUpperCase(), (x) => x.tracks)),
+      card("Genres", r.top_genres.length ? hbars(r.top_genres, (x) => x.name, (x) => x.tracks, (x) => show("tracks", { genre: x.name })) : el("p", { class: "hint" }, "No genre tags yet.")),
+      card("Added per month", r.added_by_month.length ? cols(r.added_by_month.map((x) => x.tracks), r.added_by_month.map((x) => x.month.slice(2))) : el("p", { class: "hint" }, "—")),
+      card("Library health",
+        el("ul", { class: "health" },
+          el("li", {}, `Missing artist: ${r.missing.artist} (${pct(r.missing.artist)})`), el("li", {}, `Missing album: ${r.missing.album} (${pct(r.missing.album)})`),
+          el("li", {}, `Missing genre: ${r.missing.genre} (${pct(r.missing.genre)})`), el("li", {}, `Missing year: ${r.missing.year} (${pct(r.missing.year)})`),
+          el("li", {}, `Albums without a cover: ${r.no_cover.length}${r.covers_checked < r.albums_total ? `+ (checked ${r.covers_checked} of ${r.albums_total})` : ""}`),
+          el("li", {}, `Low-bitrate songs (<160 kbps): ${r.low_bitrate.length}`)),
+        ...(r.spellings.length ? [el("p", { class: "hint" }, "Same artist, different spelling (fix with Edit tags):"),
+          el("ul", { class: "health" }, ...r.spellings.map((g) => el("li", {}, g.join("  ·  "))))] : []),
+        ...(r.no_cover.length ? [el("details", {}, el("summary", {}, "Albums without a cover"), el("ul", { class: "health" }, ...r.no_cover.map((a) => el("li", {}, [a.artist, a.album].filter(Boolean).join(" – ")))))] : []),
+        ...(r.low_bitrate.length ? [el("details", {}, el("summary", {}, "Low-bitrate songs"), el("ul", { class: "health" }, ...r.low_bitrate.map((t) => el("li", {}, `${t.artist ?? "?"} – ${t.title ?? "?"} (${t.kbps} kbps)`))))] : []),
+        ...(r.untagged.length ? [el("details", {}, el("summary", {}, "Songs without artist or title"), el("ul", { class: "health" }, ...r.untagged.map((t) => el("li", {}, t.title ?? t.path))))] : []))));
+    return;
+  }
+  const r = await api(`/stats?period=${period}`);
+  const chips = el("div", { class: "row" }, ...[["week", "7 days"], ["month", "30 days"], ["year", "Year"], ["all", "All time"]].map(([k, l]) =>
+    el("button", { class: k === period ? "primary" : "", onclick: () => show("insights", { tab, period: k }) }, l)));
+  const trend = r.previous_plays == null ? "" : r.previous_plays === 0 ? "" :
+    ` (${r.plays >= r.previous_plays ? "+" : ""}${Math.round((100 * (r.plays - r.previous_plays)) / r.previous_plays)}% vs. before)`;
+  const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  content.replaceChildren(el("div", { class: "insights" }, tabs, chips,
+    r.plays === 0 ? el("p", { class: "empty" }, "No plays in this period yet. Statistics come from what you play here, on the phone and on synced devices — nothing is sent anywhere.") : "",
+    el("div", { class: "stats-row" }, stat(r.plays, "plays" + trend), stat(fmtHours(r.seconds), "listened"), stat(r.songs, "different songs"),
+      stat(r.artists, "artists"), stat(r.days_listened, "days with music"), stat(`${r.streak} 🔥`, `day streak (best ${r.longest_streak})`)),
+    card("Top artists", hbars(r.top_artists, (x) => x.name, (x) => x.plays, (x) => show("tracks", { artist: x.name }))),
+    card("Top songs", hbars(r.top_tracks, (x) => `${x.title ?? "?"} — ${x.artist ?? ""}`, (x) => x.plays)),
+    card("Top albums", hbars(r.top_albums, (x) => `${x.album} — ${x.artist ?? ""}`, (x) => x.plays, (x) => show("tracks", { album: x.album }))),
+    card("Top genres", r.top_genres.length ? hbars(r.top_genres, (x) => x.name, (x) => x.plays) : el("p", { class: "hint" }, "—")),
+    card("Plays per day", cols(r.series.map((x) => x.plays), r.series.map((x) => x.date.slice(5)))),
+    card("When you listen", el("div", { class: "two" },
+      el("div", {}, el("small", { class: "hint" }, "by hour"), cols(r.by_hour, [...Array(24).keys()].map(String))),
+      el("div", {}, el("small", { class: "hint" }, "by weekday"), cols(r.by_weekday, days)))),
+    card("Rediscover", r.rediscover.length
+      ? el("div", {}, el("p", { class: "hint" }, "Songs you used to play a lot, but not in the last 3 months."),
+          el("button", { onclick: () => setQueue(r.rediscover.map((t) => t.id), 0, true) }, "▶ Play them"),
+          el("ul", { class: "health" }, ...r.rediscover.map((t) => el("li", {}, `${t.title ?? "?"} — ${t.artist ?? ""} (${t.plays}×)`))))
+      : el("p", { class: "hint" }, "Nothing forgotten yet."))));
+}
 
 // ---------- playlist import ----------
 function missingBox(p, pid) {

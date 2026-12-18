@@ -683,6 +683,7 @@ fun MoreTab(vm: MainViewModel, settings: ServerSettings, player: PlayerConnectio
             }
             Group("Tools") {
                 val f = vm.serverFeatures
+                OutlinedButton(onClick = { vm.tool = Tool.Insights }, Modifier.fillMaxWidth()) { Text("📊 Insights & statistics") }
                 if (f["downloads"] == true) OutlinedButton(onClick = { vm.tool = Tool.Downloads }, Modifier.fillMaxWidth()) { Text("⬇ Download music") }
                 OutlinedButton(onClick = { vm.tool = Tool.Import }, Modifier.fillMaxWidth()) { Text("Import a playlist (Spotify CSV, M3U, YouTube…)") }
                 OutlinedButton(onClick = { vm.tool = Tool.SmartEdit(null) }, Modifier.fillMaxWidth()) { Text("✨ New smart playlist") }

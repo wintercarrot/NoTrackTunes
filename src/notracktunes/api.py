@@ -446,6 +446,16 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
                 "disc_no, track_no, title COLLATE NOCASE LIMIT ? OFFSET ?")
         return [dict(r) for r in db.execute(sql, (*params, limit, offset))]
 
+    @app.get("/api/stats", dependencies=auth)
+    def stats_listening(period: str = "month"):
+        from .stats import listening
+        return listening(db, period)
+
+    @app.get("/api/stats/library", dependencies=auth)
+    def stats_library():
+        from .stats import library
+        return library(db, roots)
+
     @app.get("/api/search", dependencies=auth)
     def smart_search(q: str, tracks: int = 50):
         from .search import search

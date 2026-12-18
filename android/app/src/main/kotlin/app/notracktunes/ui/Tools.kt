@@ -73,6 +73,7 @@ sealed interface Tool {
     data object Duplicates : Tool
     data class Tags(val track: Track) : Tool
     data class SmartEdit(val id: Int?) : Tool
+    data object Insights : Tool
 }
 
 // ---- tiny JSON helpers (tool screens talk to the API untyped) ----
@@ -93,6 +94,7 @@ fun ToolScreen(vm: MainViewModel, tool: Tool, onClose: () -> Unit) {
             Tool.Duplicates -> DuplicatesScreen(vm, onClose)
             is Tool.Tags -> TagScreen(vm, tool.track, onClose)
             is Tool.SmartEdit -> SmartEditScreen(vm, tool.id, onClose)
+            Tool.Insights -> InsightsScreen(vm, onClose)
         }
     }
 }
@@ -535,6 +537,158 @@ private fun SmartEditScreen(vm: MainViewModel, id: Int?, onClose: () -> Unit) {
                             try { vm.raw("DELETE", "api/smart/$id"); vm.reloadLists(); onClose() } catch (e: ApiException) { err = e.message }
                         }
                     }) { Text("Delete") }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- insights
+
+private fun hours(sec: Double?) = (sec ?: 0.0).let { if (it >= 3600) "%.1f h".format(it / 3600) else "${(it / 60).toInt()} min" }
+
+@Composable
+private fun StatBox(value: String, label: String, modifier: Modifier = Modifier) {
+    Surface(tonalElevation = 2.dp, shape = MaterialTheme.shapes.medium, modifier = modifier) {
+        Column(Modifier.padding(12.dp)) {
+            Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1)
+            Hint(label)
+        }
+    }
+}
+
+@Composable
+private fun BarRow(label: String, value: Int, max: Int, onClick: (() -> Unit)? = null) {
+    Column(Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(vertical = 4.dp)) {
+        Row { Text(label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium); Hint("$value") }
+        androidx.compose.material3.LinearProgressIndicator(progress = { if (max > 0) value.toFloat() / max else 0f },
+            modifier = Modifier.fillMaxWidth().padding(top = 2.dp), drawStopIndicator = {})
+    }
+}
+
+@Composable
+private fun Columns(values: List<Int>, labels: List<String>) {
+    val max = (values.maxOrNull() ?: 0).coerceAtLeast(1)
+    Row(Modifier.fillMaxWidth().height(90.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        values.forEachIndexed { i, v ->
+            Column(Modifier.weight(1f).fillMaxSize(), verticalArrangement = Arrangement.Bottom, horizontalAlignment = Alignment.CenterHorizontally) {
+                Surface(color = MaterialTheme.colorScheme.primary, shape = MaterialTheme.shapes.extraSmall,
+                    modifier = Modifier.fillMaxWidth().height((70f * v / max).dp.coerceAtLeast(1.dp))) {}
+                Text(labels.getOrElse(i) { "" }, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
+private fun InsightsScreen(vm: MainViewModel, onClose: () -> Unit) {
+    var tab by remember { mutableStateOf("listening") }
+    var period by remember { mutableStateOf("month") }
+    var data by remember { mutableStateOf<JsonObject?>(null) }
+    var lib by remember { mutableStateOf<JsonObject?>(null) }
+    var err by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(tab, period) {
+        err = null
+        try {
+            if (tab == "listening") data = vm.raw("GET", "api/stats", query = mapOf("period" to period)).o()
+            else lib = vm.raw("GET", "api/stats/library").o()
+        } catch (e: ApiException) { err = e.message }
+    }
+    Column(Modifier.fillMaxSize()) {
+        BackTitle("Insights", onBack = onClose)
+        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(tab == "listening", { tab = "listening" }, label = { Text("Your listening") })
+                    FilterChip(tab == "library", { tab = "library" }, label = { Text("Your library") })
+                }
+                ErrorText(err)
+                Hint("Calculated on your server from what you play. Nothing is sent anywhere.")
+            }
+            if (tab == "listening") {
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("week" to "7 days", "month" to "30 days", "year" to "Year", "all" to "All").forEach { (k, l) ->
+                            FilterChip(period == k, { period = k }, label = { Text(l) })
+                        }
+                    }
+                }
+                val r = data
+                if (r == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) } else {
+                    item {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            StatBox("${r.i("plays") ?: 0}", "plays", Modifier.weight(1f))
+                            StatBox(hours(r.d("seconds")), "listened", Modifier.weight(1f))
+                            StatBox("${r.i("streak") ?: 0} 🔥", "day streak · best ${r.i("longest_streak") ?: 0}", Modifier.weight(1f))
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            StatBox("${r.i("songs") ?: 0}", "songs", Modifier.weight(1f))
+                            StatBox("${r.i("artists") ?: 0}", "artists", Modifier.weight(1f))
+                            StatBox("${r.i("days_listened") ?: 0}", "days with music", Modifier.weight(1f))
+                        }
+                    }
+                    listOf(Triple("Top artists", "top_artists", { o: JsonObject -> o.s("name") ?: "?" }),
+                           Triple("Top songs", "top_tracks", { o: JsonObject -> "${o.s("title") ?: "?"} — ${o.s("artist") ?: ""}" }),
+                           Triple("Top albums", "top_albums", { o: JsonObject -> "${o.s("album") ?: "?"} — ${o.s("artist") ?: ""}" }),
+                           Triple("Top genres", "top_genres", { o: JsonObject -> o.s("name") ?: "?" })).forEach { (title, key, label) ->
+                        val rows = r[key].a().mapNotNull { it.o() }
+                        if (rows.isNotEmpty()) item {
+                            Text(title, style = MaterialTheme.typography.titleSmall)
+                            val max = rows.maxOf { it.i("plays") ?: 0 }
+                            rows.forEach { BarRow(label(it), it.i("plays") ?: 0, max) }
+                        }
+                    }
+                    item {
+                        Text("When you listen", style = MaterialTheme.typography.titleSmall)
+                        Columns(r["by_hour"].a().map { (it as? JsonPrimitive)?.intOrNull ?: 0 }, (0..23).map { if (it % 6 == 0) "$it" else "" })
+                        Spacer(Modifier.height(8.dp))
+                        Columns(r["by_weekday"].a().map { (it as? JsonPrimitive)?.intOrNull ?: 0 }, listOf("M", "T", "W", "T", "F", "S", "S"))
+                    }
+                    val red = r["rediscover"].a().mapNotNull { it.o() }
+                    if (red.isNotEmpty()) item {
+                        Text("Rediscover", style = MaterialTheme.typography.titleSmall)
+                        Hint("Played a lot before, but not in the last 3 months.")
+                        red.forEach { Text("${it.s("title") ?: "?"} — ${it.s("artist") ?: ""} (${it.i("plays") ?: 0}×)", style = MaterialTheme.typography.bodyMedium) }
+                    }
+                }
+            } else {
+                val r = lib
+                if (r == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) } else {
+                    item {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            StatBox("${r.i("tracks") ?: 0}", "songs", Modifier.weight(1f))
+                            StatBox("${r.i("albums") ?: 0}", "albums", Modifier.weight(1f))
+                            StatBox(hours(r.d("seconds")), "of music", Modifier.weight(1f))
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            StatBox("${r.i("artists") ?: 0}", "artists", Modifier.weight(1f))
+                            StatBox("%.1f GB".format((r.d("bytes") ?: 0.0) / 1e9), "on disk", Modifier.weight(1f))
+                            StatBox("${r.i("never_played") ?: 0}", "never played", Modifier.weight(1f))
+                        }
+                    }
+                    listOf("Quality" to "quality", "Formats" to "formats", "Genres" to "top_genres").forEach { (title, key) ->
+                        val rows = r[key].a().mapNotNull { it.o() }
+                        if (rows.isNotEmpty()) item {
+                            Text(title, style = MaterialTheme.typography.titleSmall)
+                            val max = rows.maxOf { it.i("tracks") ?: 0 }
+                            rows.forEach { BarRow((it.s("name") ?: "?").let { n -> if (key == "formats") n.uppercase() else n }, it.i("tracks") ?: 0, max) }
+                        }
+                    }
+                    item {
+                        Text("Library health", style = MaterialTheme.typography.titleSmall)
+                        val m = r["missing"].o()
+                        listOf("artist", "album", "genre", "year").forEach { Text("Missing $it: ${m.i(it) ?: 0}", style = MaterialTheme.typography.bodyMedium) }
+                        Text("Albums without a cover: ${r["no_cover"].a().size}", style = MaterialTheme.typography.bodyMedium)
+                        Text("Low-bitrate songs: ${r["low_bitrate"].a().size}", style = MaterialTheme.typography.bodyMedium)
+                        val sp = r["spellings"].a()
+                        if (sp.isNotEmpty()) {
+                            Hint("Same artist, different spelling (long-press a song → Edit tags):")
+                            sp.forEach { g -> Text(g.a().joinToString("  ·  ") { (it as? JsonPrimitive)?.contentOrNull ?: "" }, style = MaterialTheme.typography.bodySmall) }
+                        }
+                        Spacer(Modifier.height(24.dp))
+                    }
                 }
             }
         }
