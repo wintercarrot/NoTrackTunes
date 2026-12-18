@@ -55,7 +55,7 @@ SEARCH_FIELDS = ("title", "artist", "album", "albumartist", "genre")
 MIME = {
     "mp3": "audio/mpeg", "flac": "audio/flac", "ogg": "audio/ogg", "oga": "audio/ogg",
     "opus": "audio/ogg", "m4a": "audio/mp4", "mp4": "audio/mp4", "aac": "audio/aac",
-    "wav": "audio/wav", "aiff": "audio/aiff", "aif": "audio/aiff",
+    "wav": "audio/wav", "aiff": "audio/aiff", "aif": "audio/aiff", "m4b": "audio/mp4",
 }
 
 SECURITY_HEADERS = {
@@ -69,6 +69,21 @@ SECURITY_HEADERS = {
     "X-Frame-Options": "DENY",
     "Permissions-Policy": "camera=(), microphone=(), geolocation=(), interest-cohort=()",
 }
+
+
+class ClearHistoryIn(BaseModel):
+    batches_only: bool = False
+
+
+class CleanupScanIn(BaseModel):
+    pattern: str | None = Field(default=None, max_length=300)
+
+
+class CleanupApplyIn(BaseModel):
+    steps: dict[str, bool] = {}
+    skip: list[str] = Field(default=[], max_length=200000)
+    write_playlists: bool = False
+    trash_playlist_files: bool = False
 
 
 class PlaylistIn(BaseModel):
@@ -585,6 +600,12 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
     @app.get("/api/tracks/{track_id}/stream", dependencies=auth)
     def stream(track_id: int):
         path = _track_path(track_id)
+        from .transcode import TranscodeError, flac_for, needs
+        if needs(path):   # WMA, APE, DSD, …: a lossless FLAC copy every browser and phone can play
+            try:
+                path = flac_for(path, config.data_dir / "transcoded", track_id)
+            except TranscodeError as e:
+                raise HTTPException(415, str(e))
         mime = MIME.get(path.suffix.lower().lstrip("."), "application/octet-stream")
         # Range requests for seeking; short private caching lets clients preload the next song (gapless-ish).
         return FileResponse(path, media_type=mime, headers={"Cache-Control": "private, max-age=3600"})
@@ -1330,9 +1351,6 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
         def tag_history(track_id: int | None = None):
             return tagging.history(track_id)
 
-        class ClearHistoryIn(BaseModel):
-            batches_only: bool = False
-
         @app.post("/api/tagging/history/clear", dependencies=auth)
         def tag_history_clear(body: ClearHistoryIn | None = None):
             return {"removed": tagging.clear_history(bool(body and body.batches_only))}
@@ -1554,13 +1572,69 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
         from .tagging import MusicBrainzClient
         covers = CoverFinder(db, tagging.client if tagging is not None else (mb_client or MusicBrainzClient()))
 
+        missing_cache = {"at": 0.0, "n": 0}
+
         @app.get("/api/library/covers", dependencies=auth)
         def covers_status():
-            return {**covers.status, "missing": len(covers.missing())}
+            # Counting reads every album's files: not on every poll (that slowed down playback).
+            if not covers.status.get("running") and time.time() - missing_cache["at"] > 120:
+                missing_cache.update(at=time.time(), n=len(covers.missing()))
+            return {**covers.status, "missing": missing_cache["n"]}
 
         @app.post("/api/library/covers/find", dependencies=auth)
         def covers_find(body: CoversIn):
             return covers.start(body.albums)
+
+    else:
+        covers = None
+
+    # ---- library cleanup (local only: junk, duplicates, playlists, tags, folders) ----
+    from .cleanup import Cleanup
+
+    def _save_imported(name: str, ids: list[int], missing: list[dict], existing: int | None) -> int:
+        if existing is not None and db.execute("SELECT 1 FROM playlists WHERE id = ?", (existing,)):
+            pid = existing
+            current = [t["id"] for t in get_playlist(pid)["tracks"]]
+            set_playlist_tracks(pid, TrackIds(track_ids=current + [i for i in ids if i not in set(current)]))
+        else:
+            pid = create_playlist(PlaylistIn(name=name[:200]))["id"]
+            set_playlist_tracks(pid, TrackIds(track_ids=ids))
+        with db.transaction() as conn:
+            conn.executemany("INSERT INTO playlist_missing (playlist_id, after_track, artist, title, album, duration) "
+                             "VALUES (?, ?, ?, ?, ?, ?)",
+                             [(pid, m.get("after_track"), m.get("artist"), m["title"], m.get("album"), m.get("duration"))
+                              for m in missing[:5000] if m.get("title")])
+        return pid
+
+    def _playlists_changed(pids: list[int]) -> None:
+        for pid in pids:
+            after_change("playlist", pid)
+
+    from .tagging import TaggingService
+    cleanup = Cleanup(db, roots, dedupe, renamer,
+                      tagging=tagging or TaggingService(db, roots, mb_client),   # local tag writes only
+                      covers=covers, save_playlist=_save_imported, playlists_changed=_playlists_changed)
+
+    @app.get("/api/library/cleanup", dependencies=auth)
+    def cleanup_status():
+        return cleanup.public_status()
+
+    @app.post("/api/library/cleanup/scan", dependencies=auth)
+    def cleanup_scan(body: CleanupScanIn):
+        from .bulk import render
+        try:
+            render(body.pattern or "{albumartist}/{album}/{track:02} {title}", {})
+        except BulkError as e:
+            raise HTTPException(422, str(e))
+        return cleanup.start_scan(body.pattern)
+
+    @app.post("/api/library/cleanup/apply", dependencies=auth)
+    def cleanup_apply(body: CleanupApplyIn):
+        try:
+            with state_guard():
+                return cleanup.start_apply(body.model_dump())
+        except ValueError as e:
+            raise HTTPException(409, str(e))
 
     # ---- podcasts (feature `podcasts`) ---------------------------------------
     podcasts = None

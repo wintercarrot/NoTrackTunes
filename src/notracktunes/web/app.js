@@ -152,6 +152,7 @@ async function show(view, arg = null) {
   if (view === "smartedit") return editSmart(arg);
   if (view === "podcasts") return showPodcasts(arg);
   if (view === "changes") return showChanges();
+  if (view === "cleanup") return showCleanup();
   if (view === "favourites") {
     title.textContent = T("❤ Favourites");
     const favs = await api("/favourites");
@@ -635,7 +636,7 @@ async function showRecs(arg) {
         const name = p.title.slice(0, 200);
         const pl = await api("/playlists", { method: "POST", body: { name } });
         await api(`/playlists/${pl.id}/tracks`, { method: "PUT", body: { track_ids: local.map((t) => t.id) } });
-        loadPlaylists();
+        loadPlaylists(); loadStats();
       } }, "Save as playlist")] : []),
     );
     content.replaceChildren(
@@ -699,6 +700,116 @@ async function showSync() {
 
 // ---------- duplicates & trash ----------
 const fmtSize = (b) => b > 1e9 ? (b / 1e9).toFixed(1) + " GB" : (b / 1e6).toFixed(1) + " MB";
+// ---------- library cleanup: scan → preview (everything can be unticked) → apply in the background ----------
+const CLEAN_STEPS = [
+  ["junk", "Junk files", "System and temp files (.DS_Store, Thumbs.db, desktop.ini, “._” copies, unfinished downloads)."],
+  ["broken", "Unreadable files", "Files that aren't readable audio."],
+  ["duplicates", "Duplicates", "The best copy stays (lossless, then bitrate, then tags). Playlists, queue, play counts and ratings move over to it."],
+  ["playlists", "Playlists", "All playlist files (M3U, M3U8, PLS, WPL, ZPL, ASX, XSPF, iTunes Library.xml) become NoTrackTunes playlists. The same playlist in several files is merged into one, without repeats."],
+  ["tags", "Tags", "Album artist where it's missing, track number / artist / title from the file name of untagged files, stray spaces. Local only."],
+  ["organize", "Organize folders", "Moves files into one folder per album. Lyrics and folder covers move along, empty folders are removed."],
+  ["covers", "Missing covers", "Afterwards, look up missing album covers online."],
+];
+let cleanPoll = null;
+async function showCleanup() {
+  $("#view-title").textContent = T("Library cleanup");
+  clearInterval(cleanPoll);
+  const st = await api("/library/cleanup");
+  const box = el("div", { class: "insights" });
+  $("#content").replaceChildren(box);
+  const poll = () => { cleanPoll = setInterval(async () => {
+    if (state.view !== "cleanup") return clearInterval(cleanPoll);
+    const s = await api("/library/cleanup").catch(() => null);
+    if (s && !["scanning", "applying"].includes(s.state)) { clearInterval(cleanPoll); showCleanup(); }
+    else if (s) $("#clean-progress").textContent = T(s.progress || "");
+  }, 1000); };
+  const intro = el("p", { class: "hint" }, "Goes through the whole library and shows everything it would change. Nothing happens until you click Apply, and nothing is deleted: removed files go to the trash (Duplicates page), renames and tag changes can be undone (Bulk changes & undo).");
+  const pattern = el("input", { type: "text", class: "wide-input", value: localStorage.getItem("cleanPattern") || "{albumartist}/{album}/{track:02} {title}" });
+  const scanBtn = el("button", { class: "primary", onclick: async () => {
+    localStorage.setItem("cleanPattern", pattern.value);
+    try { await api("/library/cleanup/scan", { method: "POST", body: { pattern: pattern.value } }); showCleanup(); }
+    catch (err) { alert(err.message); }
+  } }, st.state === "ready" ? "Scan again" : "Scan library");
+  const scanSec = el("section", { class: "card-sec" }, intro, el("label", {}, "Folder pattern"), pattern,
+    el("p", { class: "hint" }, "Fields: {albumartist} {artist} {album} {title} {track:02} {disc} {year} {genre}. Albums with several discs get the disc number in front automatically."),
+    el("div", { class: "row" }, scanBtn));
+  if (st.state === "scanning" || st.state === "applying") {
+    box.append(el("section", { class: "card-sec" }, el("h4", {}, st.state === "scanning" ? "Scanning…" : "Cleaning up…"),
+      el("p", { id: "clean-progress" }, T(st.progress || "")), el("p", { class: "hint" }, "You can keep listening meanwhile.")));
+    return poll();
+  }
+  if (st.state === "error") box.append(el("p", { class: "error" }, st.error));
+  if (st.state === "done") {
+    const r = st.result;
+    box.append(el("section", { class: "card-sec" }, el("h4", {}, "Done"),
+      el("ul", { class: "health" },
+        el("li", {}, T(`${r.trashed} files moved to the trash`)), el("li", {}, T(`${r.duplicates} duplicates removed`)),
+        el("li", {}, T(`${r.playlists} playlists imported or merged`)), el("li", {}, T(`${r.tags} songs with fixed tags`)),
+        el("li", {}, T(`${r.moved} files moved into album folders`)), el("li", {}, T(`${r.empty_dirs} empty folders removed`)),
+        ...(r.covers_started ? [el("li", {}, "Cover search started in the background.")] : [])),
+      ...(r.errors.length ? [el("details", {}, el("summary", {}, T(`${r.errors.length} problems`)), el("ul", { class: "health" }, ...r.errors.map((e) => el("li", {}, e))))] : []),
+      el("div", { class: "row" }, el("button", { onclick: () => show("duplicates") }, "Open trash"),
+        el("button", { onclick: () => show("changes") }, "Undo renames / tags"))));
+    loadPlaylists(); loadStats();
+  }
+  box.append(scanSec);
+  if (st.state !== "ready") return;
+  const plan = st.plan, skip = new Set(), steps = {};
+  const opts = { write_playlists: false, trash_playlist_files: false };
+  const itemList = (key, items, label) => {
+    const LIMIT = 300;
+    const rows = items.slice(0, LIMIT).map((it) => {
+      const c = el("input", { type: "checkbox", checked: "" });
+      c.addEventListener("change", () => c.checked ? skip.delete(it.id) : skip.add(it.id));
+      return el("li", {}, el("label", { class: "toggle-line" }, c, " ", label(it)));
+    });
+    return el("details", {}, el("summary", {}, T(`Show ${items.length}`)), el("ul", { class: "health clean-list" }, ...rows,
+      ...(items.length > LIMIT ? [el("li", { class: "hint" }, T(`…and ${items.length - LIMIT} more (all included)`))] : [])));
+  };
+  const labels = {
+    junk: (i) => `${i.rel} — ${i.reason}`,
+    broken: (i) => `${i.rel} — ${i.error}`,
+    duplicates: (g) => `${g.keep.rel} (${g.keep.format}${g.keep.kbps ? ", " + g.keep.kbps + " kbps" : ""}) stays · ` + g.remove.map((t) => `${t.rel} (${t.format}${t.kbps ? ", " + t.kbps + " kbps" : ""})`).join(", ") + " → trash",
+    playlists: (p) => `${p.name}: ${p.songs} songs${p.missing ? `, ${p.missing} not in the library` : ""}${p.merged > 1 ? ` · merged from ${p.merged} files` : ""}${p.into_existing ? " · added to your playlist of that name" : ""} (${p.sources.join(", ")})`,
+    tags: (f) => `${f.rel}: ` + Object.entries(f.changes).map(([k, [a, b]]) => `${FIELD_LABELS[k] ?? k} ${a ?? "—"} → ${b}`).join("; "),
+    organize: (o) => `${o.old_rel} → ${o.new_rel}`,
+  };
+  for (const [key, name, desc] of CLEAN_STEPS) {
+    const items = key === "covers" ? null : plan[key];
+    if (key === "tags" && !plan.tags_available) continue;
+    if (key === "covers" && !plan.covers.available) {
+      box.append(el("section", { class: "card-sec" }, el("h4", {}, name), el("p", { class: "hint" }, "Turn on “Find missing covers online” in Settings → Features to look up covers too.")));
+      continue;
+    }
+    const count = key === "covers" ? plan.covers.missing : items.length;
+    steps[key] = key === "covers" ? false : count > 0;
+    const on = el("input", { type: "checkbox", ...(steps[key] ? { checked: "" } : {}), ...(count ? {} : { disabled: "" }) });
+    on.addEventListener("change", () => { steps[key] = on.checked; });
+    const sec = el("section", { class: "card-sec" },
+      el("h4", {}, el("label", { class: "toggle-line" }, on, " ", T(name), " ", el("span", { class: "hint" }, key === "covers" ? T(`${count} albums without a cover`) : String(count)))),
+      el("p", { class: "hint" }, desc));
+    if (key === "organize" && plan.organize_skipped) sec.append(el("p", { class: "hint" }, T(`${plan.organize_skipped} songs stay where they are (not enough tags, or the name is taken).`)));
+    if (key === "playlists" && count) {
+      for (const [k, txt] of [["write_playlists", "Also save them as clean .m3u8 files in a “Playlists” folder"], ["trash_playlist_files", "Move the old playlist files to the trash"]]) {
+        const c = el("input", { type: "checkbox" }); c.addEventListener("change", () => { opts[k] = c.checked; });
+        sec.append(el("label", { class: "toggle-line" }, c, " ", txt));
+      }
+    }
+    if (items?.length) sec.append(itemList(key, items, labels[key]));
+    box.append(sec);
+  }
+  const others = Object.entries(plan.other_files || {});
+  if (others.length) box.append(el("section", { class: "card-sec" }, el("h4", {}, "Other files (left alone)"),
+    el("p", { class: "hint" }, others.map(([e, n]) => `${e} ×${n}`).join(" · "))));
+  box.append(el("div", { class: "row" }, el("button", { class: "primary", onclick: async () => {
+    const chosen = CLEAN_STEPS.filter(([k]) => steps[k]).map(([, n]) => T(n));
+    if (!chosen.length) return alert(T("Nothing selected."));
+    if (!confirm(T("Apply these steps to your files?") + "\n\n" + chosen.join(", ") + "\n\n" + T("Removed files go to the trash; renames and tag changes can be undone."))) return;
+    try { await api("/library/cleanup/apply", { method: "POST", body: { steps, skip: [...skip], ...opts } }); showCleanup(); }
+    catch (err) { alert(err.message); }
+  } }, "Apply")));
+}
+
 async function showDuplicates() {
   $("#view-title").textContent = T("Duplicates");
   $("#actions").replaceChildren(el("button", { onclick: () => show("trash") }, "🗑 Trash"));
@@ -1211,7 +1322,7 @@ function backupSection() {
         "Restore it? Playlists from the backup replace ones with the same origin; others are kept. Play counts and history are merged.")) { msg.textContent = T(""); return; }
       const r = await restore(true);
       msg.textContent = T(`Restored ${r.playlists} playlists, ${r.history} history entries (${r.songs_found}/${r.songs} songs found).`);
-      loadPlaylists();
+      loadPlaylists(); loadStats();
     } catch (err) { msg.className = "error"; msg.textContent = err.message; }
   } }, "Restore from backup…");
   return el("section", {}, el("h4", {}, "Backup"),

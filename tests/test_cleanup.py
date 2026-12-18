@@ -1,0 +1,124 @@
+"""Library cleanup on a deliberately messy library: junk, broken files, duplicates across folders,
+playlists in several formats (relative, Windows and file:// paths) that are the same playlist, untagged
+files, scattered folders."""
+
+import time
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from notracktunes.api import create_app
+from notracktunes.config import Config, Features
+from notracktunes.db import Database
+from notracktunes.playlist_io import parse, parse_itunes
+from notracktunes.scanner import scan_library
+from test_engine import make_wav
+
+
+def messy(root: Path) -> Path:
+    make_wav(root / "Downloads" / "one.wav", "One", "Art", "Alb", "1")
+    make_wav(root / "old stuff" / "copy of one.wav", "One", "Art", "Alb", "1")          # duplicate
+    make_wav(root / "Downloads" / "two.wav", "Two", "Art", "Alb", "2")
+    make_wav(root / "misc" / "03 - Art - Three.wav")                                   # untagged
+    (root / "misc" / ".DS_Store").write_bytes(b"\0")
+    (root / "Downloads" / "._one.wav").write_bytes(b"\0\0")
+    (root / "Downloads" / "song.part").write_bytes(b"\0")
+    (root / "misc" / "bad.mp3").write_bytes(b"ID3\x04\x00\x00\xff\xff\xff\xff garbage")
+    # the same playlist three times, in three formats and path styles
+    (root / "Downloads" / "Party.m3u").write_text("#EXTM3U\none.wav\n../misc/03 - Art - Three.wav\n")
+    (root / "Party (1).pls").write_text("[playlist]\nFile1=C:\\Users\\me\\Music\\old stuff\\copy of one.wav\n"
+                                        "File2=D:\\Music\\Downloads\\two.wav\nNumberOfEntries=2\n")
+    (root / "party.xspf").write_text('<?xml version="1.0"?><playlist xmlns="http://xspf.org/ns/0/"><trackList>'
+                                     f'<track><location>file://{(root / "Downloads" / "two.wav").as_posix()}</location></track>'
+                                     '<track><title>Gone Song</title><creator>Nobody</creator></track></trackList></playlist>')
+    return root
+
+
+def wait(c, state):
+    for _ in range(200):
+        st = c.get("/api/library/cleanup").json()
+        if st["state"] in (state, "error"):
+            return st
+        time.sleep(0.05)
+    raise AssertionError(st)
+
+
+def test_cleanup_end_to_end(tmp_path):
+    root = messy((tmp_path / "music").resolve())
+    db = Database(":memory:")
+    scan_library(db, (root,))
+    cfg = Config(library_paths=(root,), data_dir=tmp_path / "data", features=Features(watch_folders=False))
+    c = TestClient(create_app(cfg, db))
+
+    assert c.post("/api/library/cleanup/scan", json={}).status_code == 200
+    st = wait(c, "ready")
+    assert st["state"] == "ready", st
+    plan = st["plan"]
+    assert {j["rel"] for j in plan["junk"]} == {"misc/.DS_Store", "Downloads/._one.wav", "Downloads/song.part"}
+    assert [b["rel"] for b in plan["broken"]] == ["misc/bad.mp3"]
+    assert len(plan["duplicates"]) == 1
+    pls = plan["playlists"]
+    assert len(pls) == 1 and pls[0]["merged"] == 3, pls          # Party.m3u + Party (1).pls + party.xspf
+    assert pls[0]["songs"] == 3 and pls[0]["missing"] == 1
+    fix = next(f for f in plan["tags"] if f["rel"] == "misc/03 - Art - Three.wav")
+    assert fix["changes"]["tracknumber"][1] == "3" and fix["changes"]["artist"][1] == "Art" and fix["changes"]["title"][1] == "Three"
+    assert any(f["changes"].get("albumartist") == [None, "Art"] for f in plan["tags"])
+    assert any(o["new_rel"] == "Art/Alb/01 One.wav" for o in plan["organize"])
+
+    r = c.post("/api/library/cleanup/apply", json={"steps": {}, "write_playlists": True, "trash_playlist_files": True})
+    assert r.status_code == 200, r.text
+    st = wait(c, "done")
+    assert st["state"] == "done", st
+    res = st["result"]
+    assert res["duplicates"] == 1 and res["playlists"] == 1 and res["moved"] >= 3, res
+
+    # tidy folders, nothing deleted (all in the trash), empty folders gone
+    files = sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file() and ".notracktunes-trash" not in p.parts)
+    assert files == ["Art/Alb/01 One.wav", "Art/Alb/02 Two.wav", "Art/Unknown/03 Three.wav", "Playlists/Party.m3u8"], files
+    assert not (root / "misc").exists() and not (root / "old stuff").exists()
+    trash = {t["relpath"] for t in c.get("/api/dedupe/trash").json()} if c.get("/api/dedupe/trash").status_code == 200 else set()
+    assert len(list((root / ".notracktunes-trash").rglob("*.*"))) >= 7   # 3 junk, 1 broken, 1 dupe, 3 playlist files
+
+    # one playlist, no repeats, the duplicate's entry points at the copy that stayed, missing song remembered
+    p = next(x for x in c.get("/api/playlists").json() if x["name"] == "Party")
+    full = c.get(f"/api/playlists/{p['id']}").json()
+    assert sorted(t["title"] for t in full["tracks"]) == ["One", "Three", "Two"]
+    assert [m["title"] for m in full["missing"]] == ["Gone Song"]
+    m3u = (root / "Playlists" / "Party.m3u8").read_text()
+    assert "../Art/Alb/01 One.wav" in m3u
+
+    # undo is there: renames batch + tag batch
+    assert c.get("/api/library/renames").json()[0]["files"] >= 3
+
+
+def test_more_playlist_formats():
+    items, name = parse("Mix.wpl", b'<?wpl version="1.0"?><smil><head><title>My Mix</title></head><body><seq>'
+                                   b'<media src="..\\Music\\A\\b.mp3"/><media src="http://x/stream"/></seq></body></smil>')
+    assert name == "My Mix" and [i["path"] for i in items] == ["..\\Music\\A\\b.mp3"]
+    items, _ = parse("x.asx", b'<ASX version="3.0"><Entry><Ref HREF="file:///C:/Music/a%20b.wma"/></Entry></ASX>')
+    assert items[0]["path"] == "C:/Music/a b.wma"
+    import plistlib
+    lib = {"Major Version": 1, "Tracks": {"1": {"Name": "Song", "Artist": "A", "Total Time": 200000,
+                                                "Location": "file:///Users/x/Music/A/Song.m4a"}},
+           "Playlists": [{"Name": "Library", "Master": True, "Playlist Items": [{"Track ID": 1}]},
+                         {"Name": "Road trip", "Playlist Items": [{"Track ID": 1}]}]}
+    lists = parse_itunes(plistlib.dumps(lib))
+    assert [n for n, _ in lists] == ["Road trip"] and lists[0][1][0]["duration"] == 200.0
+
+
+def test_unplayable_formats_are_streamed_as_flac(tmp_path):
+    import subprocess
+    import imageio_ffmpeg
+    root = (tmp_path / "music").resolve()
+    wav = make_wav(tmp_path / "src.wav", "S", "A", "B", "1")
+    root.mkdir()
+    subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-loglevel", "error", "-i", str(wav), str(root / "song.aiff")], check=True)
+    db = Database(":memory:")
+    scan_library(db, (root,))
+    c = TestClient(create_app(Config(library_paths=(root,), data_dir=tmp_path / "data",
+                                     features=Features(watch_folders=False)), db))
+    tid = db.execute("SELECT id FROM tracks")[0]["id"]
+    r = c.get(f"/api/tracks/{tid}/stream")
+    assert r.status_code == 200 and r.headers["content-type"] == "audio/flac" and r.content[:4] == b"fLaC"
+    assert c.get(f"/api/tracks/{tid}/stream", headers={"Range": "bytes=0-3"}).status_code == 206   # seeking works
+    assert (root / "song.aiff").is_file()   # the original is untouched

@@ -101,28 +101,40 @@ class Renamer:
     def apply(self, track_ids: list[int], pattern: str) -> dict:
         with self._lock:
             plan = self.plan(track_ids, pattern)
-            batch, moved, errors = uuid.uuid4().hex, 0, []
-            for it in plan:
-                if it["status"] != "ok":
-                    continue
-                old, new = Path(it["old"]), Path(it["new"])
-                try:
-                    new.parent.mkdir(parents=True, exist_ok=True)
-                    if new.exists():
-                        raise BulkError("name already taken")
-                    os.rename(old, new)
-                    lrc_old, lrc_new = old.with_suffix(".lrc"), new.with_suffix(".lrc")
-                    if lrc_old.is_file() and not lrc_new.exists():
-                        os.rename(lrc_old, lrc_new)
+            ok = [it for it in plan if it["status"] == "ok"]
+            r = self._move(ok)
+            r["skipped"] = len(plan) - r["moved"] - len(r["errors"])
+            return r
+
+    def apply_moves(self, moves: list[dict]) -> dict:
+        """Planned moves [{id (track id or None for covers etc.), old, new}] in one undoable batch."""
+        with self._lock:
+            for m in moves:
+                if self._root(Path(m["old"])) is None or self._root(Path(m["new"])) is None:
+                    raise BulkError("Moves must stay inside the library")
+            return self._move(moves)
+
+    def _move(self, items: list[dict]) -> dict:
+        batch, moved, errors = uuid.uuid4().hex, 0, []
+        for it in items:
+            old, new = Path(it["old"]), Path(it["new"])
+            try:
+                new.parent.mkdir(parents=True, exist_ok=True)
+                if new.exists():
+                    raise BulkError("name already taken")
+                os.rename(old, new)
+                lrc_old, lrc_new = old.with_suffix(".lrc"), new.with_suffix(".lrc")
+                if lrc_old.is_file() and not lrc_new.exists() and it["id"] is not None:
+                    os.rename(lrc_old, lrc_new)
+                if it["id"] is not None:
                     self.db.execute("UPDATE tracks SET path = ? WHERE id = ?", (str(new), it["id"]))
-                    self.db.execute("INSERT INTO renames (batch, old_path, new_path, at) VALUES (?, ?, ?, ?)",
-                                    (batch, str(old), str(new), time.time()))
-                    moved += 1
-                    self._prune(old.parent)
-                except (OSError, BulkError) as e:
-                    errors.append({"id": it["id"], "error": str(e)})
-            return {"batch": batch if moved else None, "moved": moved, "skipped": len(plan) - moved - len(errors),
-                    "errors": errors[:50]}
+                self.db.execute("INSERT INTO renames (batch, old_path, new_path, at) VALUES (?, ?, ?, ?)",
+                                (batch, str(old), str(new), time.time()))
+                moved += 1
+                self._prune(old.parent)
+            except (OSError, BulkError) as e:
+                errors.append({"id": it["id"], "error": str(e)})
+        return {"batch": batch if moved else None, "moved": moved, "errors": errors[:50]}
 
     def undo(self, batch: str) -> dict:
         with self._lock:

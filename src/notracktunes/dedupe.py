@@ -150,6 +150,33 @@ class Dedupe:
             moved += 1
         return moved
 
+    def trash_files(self, paths: list[str], errors: list | None = None) -> int:
+        """Any files inside the library (junk, broken files, old playlist files) → the same restorable trash.
+        Songs among them also leave the library index."""
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        moved = 0
+        for raw in paths:
+            try:
+                src = Path(raw)
+                if src.is_symlink() or not src.is_file():
+                    continue
+                src = src.resolve()
+                root = self._root_of(src)
+                if (root / TRASH_DIR) in src.parents:
+                    continue
+                dest = root / TRASH_DIR / stamp / src.relative_to(root)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(src), str(dest))
+                with self.db.transaction() as conn:
+                    conn.execute("INSERT INTO trash (original_path, trash_path, title, artist, trashed_at) "
+                                 "VALUES (?, ?, ?, ?, ?)", (str(src), str(dest), src.name, None, time.time()))
+                    conn.execute("DELETE FROM tracks WHERE path = ?", (str(src),))
+                moved += 1
+            except (OSError, DedupeError) as e:
+                if errors is not None:
+                    errors.append(f"{Path(raw).name}: {e}")
+        return moved
+
     def list_trash(self) -> list[dict]:
         out = []
         for r in self.db.execute("SELECT * FROM trash ORDER BY trashed_at DESC"):
@@ -174,7 +201,8 @@ class Dedupe:
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(src), str(dest))
         self.db.execute("DELETE FROM trash WHERE id = ?", (trash_id,))
-        return index_file(self.db, dest)
+        from .scanner import AUDIO_EXTENSIONS
+        return index_file(self.db, dest) if dest.suffix.lower() in AUDIO_EXTENSIONS else 0
 
     def empty_trash(self) -> int:
         n = 0
