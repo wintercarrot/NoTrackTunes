@@ -127,6 +127,7 @@ $("#login-form").addEventListener("submit", async (e) => {
 
 // ---------- views ----------
 async function show(view, arg = null) {
+  if (view !== state.view || JSON.stringify(arg) !== JSON.stringify(state.viewArg)) colSort = { key: null, dir: 1 };   // a new list starts in its own order
   state.view = view; state.viewArg = arg;
   $("#search").hidden = view === "settings";
   if ($(`#tools [data-view="${view}"]`)) $("#tools").open = true;  // search makes no sense on the settings page
@@ -195,6 +196,7 @@ async function show(view, arg = null) {
   } else if (view === "albums") {
     const albums = await api("/albums");
     title.textContent = T(`${albums.length} albums`);
+    actions.append(el("button", { title: "Look up covers for albums that have none (MusicBrainz / Cover Art Archive)", onclick: () => findCovers() }, "🖼 Find missing covers"));
     renderTiles(albums.map(albumTileData));
   } else if (view === "genres") {
     const genres = await api("/genres");
@@ -256,7 +258,11 @@ async function showAlbum(arg) {
   renderTracks(tracks, { noActions: true, albumView: true });
   const ids = tracks.map((t) => t.id);
   const years = [...new Set(tracks.map((t) => yearOf(t.year)).filter(Boolean))], genres = [...new Set(tracks.map((t) => t.genre).filter(Boolean))];
-  const head = el("div", { class: "hero" }, coverImg(albumCover(arg.album, arg.artist)),
+  const heroCover = coverImg(albumCover(arg.album, arg.artist));
+  const findBtn = el("button", { hidden: "", title: "Look this album up on MusicBrainz and save its cover next to the songs",
+    onclick: () => findCovers([{ album: arg.album, artist: arg.artist }]) }, "🖼 Find cover");
+  heroCover.addEventListener("error", () => { findBtn.hidden = false; });
+  const head = el("div", { class: "hero" }, heroCover,
     el("div", { class: "hero-text" },
       el("small", {}, "Album"),
       el("h2", {}, arg.album),
@@ -265,7 +271,7 @@ async function showAlbum(arg) {
       el("div", { class: "row" },
         el("button", { class: "primary", onclick: () => setQueue(ids, 0, true) }, "▶ Play"),
         el("button", { onclick: () => setQueue(shuffled(ids), 0, true) }, "🔀 Shuffle"),
-        ...(ids.length ? [radioButton("Radio", () => api(`/radio?track_id=${ids[0]}`))] : []))));
+        ...(ids.length ? [radioButton("Radio", () => api(`/radio?track_id=${ids[0]}`))] : []), findBtn)));
   $("#content").prepend(head);
 }
 
@@ -293,7 +299,22 @@ function coverImg(src) {
   return img;
 }
 
+// Click a column header to sort (again: reverse, third time: original order). Not in the queue (its order is the queue).
+const COL_SORT = { title: (t) => t.title, artist: (t) => t.artist, album: (t) => t.album, duration: (t) => t.duration,
+  plays: (t) => t.plays ?? 0, rating: (t) => (t.loved ? 10 : 0) + (t.rating ?? 0), track_no: (t) => (t.disc_no ?? 0) * 1000 + (t.track_no ?? 0) };
+let colSort = { key: null, dir: 1 };
+function sortTracks(tracks) {
+  const get = COL_SORT[colSort.key];
+  if (!get) return tracks;
+  const coll = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+  return [...tracks].sort((a, b) => {
+    const x = get(a), y = get(b);
+    if (x == null || x === "") return 1; if (y == null || y === "") return -1;   // empty values last
+    return colSort.dir * (typeof x === "number" ? x - y : coll.compare(String(x), String(y)));
+  });
+}
 function renderTracks(tracks, opts = {}) {
+  if (!opts.queueView) tracks = sortTracks(tracks);
   state.list = tracks;
   state.selected.clear();
   const content = $("#content");
@@ -344,9 +365,21 @@ function renderTracks(tracks, opts = {}) {
     selectionBar(opts);
   });
   content.replaceChildren(el("div", { id: "selbar", hidden: "" }), el("table", {},
-    el("thead", {}, el("tr", {}, el("th", { class: "sel" }, all), el("th", {}, "#"), el("th", {}, "Title"), el("th", {}, "Artist"),
-      el("th", {}, "Album"), el("th", {}, "Time"), el("th", { title: "Play count" }, "Plays"), el("th", {}, "Rating"), el("th", {}))),
-    el("tbody", {}, ...rows)));
+    el("thead", {}, el("tr", {}, el("th", { class: "sel" }, all), ...[["track_no", "#"], ["title", "Title"], ["artist", "Artist"],
+      ["album", "Album"], ["duration", "Time"], ["plays", "Plays"], ["rating", "Rating"]].map(([key, label]) => {
+      if (opts.queueView) return el("th", {}, label);
+      const th = el("th", { class: "sortable" + (colSort.key === key ? " sorted" : ""), title: "Sort" }, label,
+        colSort.key === key ? (colSort.dir > 0 ? " ▲" : " ▼") : "");
+      th.addEventListener("click", () => {
+        colSort = colSort.key !== key ? { key, dir: key === "plays" || key === "rating" ? -1 : 1 }
+          : colSort.dir === (key === "plays" || key === "rating" ? -1 : 1) ? { key, dir: -colSort.dir } : { key: null, dir: 1 };
+        show(state.view, state.viewArg);
+      });
+      return th;
+    }), el("th", {}))),
+    el("tbody", {}, ...rows)),
+    el("div", { class: "list-foot" }, T(`${tracks.length} songs`) + " · " + fmtLong(tracks.reduce((a, t) => a + (t.duration || 0), 0))
+      + (colSort.key && !opts.queueView ? " · " + T("sorted") : "")));
 }
 
 function trackMenu(ev, track, index, opts) {
@@ -527,6 +560,10 @@ function historyTable(list, onChange) {
 async function showTagHistory() {
   $("#view-title").textContent = T("Tag history");
   const list = await api("/tagging/history");
+  if (list.length) $("#actions").append(el("button", { onclick: async () => {
+    if (!confirm(T("Clear the tag history? The tags in your files stay as they are, but these changes can no longer be undone."))) return;
+    await api("/tagging/history/clear", { method: "POST" }); showTagHistory();
+  } }, "Clear history"));
   $("#content").replaceChildren(list.length ? historyTable(list, () => showTagHistory())
     : el("p", { class: "empty" }, "No tag changes yet. Use “Edit tags” from a track’s ⋯ menu."));
 }
@@ -823,26 +860,32 @@ $("#output").addEventListener("click", (ev) => {
     setCover(t ? `/api/tracks/${t.id}/cover` : null);
     $("#play").textContent = audio.paused ? "▶" : "⏸"; $("#volume").value = userVolume;
   };
+  // One rule for every device: picking it makes it the place where music plays. Whatever is playing right now moves
+  // there (same song, same position); songs you start afterwards play there too.
+  const source = live.target ?? live.me;
+  const srcPlayer = live.players.find((p) => p.id === source);
+  const playing = source === live.me ? !audio.paused : !!(srcPlayer?.state && !srcPlayer.state.paused && srcPlayer.state.title);
+  const pick = (id) => {
+    if (id === source) return;
+    if (playing) send({ type: "transfer", source, target: id });
+    if (id === live.me) backToMe(); else { live.target = id; renderOutput(); }
+  };
+  const row = (id, icon, name, sub) => item(`${id === source ? "✓ " : ""}${icon} ${name}`, sub, () => pick(id), id === source);
   const menu = el("div", { class: "menu" },
-    el("small", {}, "Remote control: your devices"),
-    item(`🔊 ${Here}`, playerName(), backToMe, !live.target),
-    ...devices.map((p) => item(`${p.kind === "phone" ? "📱" : "📡"} ${p.name}`, describe(p), () => { live.target = p.id; renderOutput(); }, live.target === p.id)),
-    ...(devices.length ? [el("hr"), el("small", {}, "Move playback")] : []),
-    ...devices.filter(() => !audio.paused).map((p) => item(`→ to ${p.name}`, "continue there at the same position",
-      () => { send({ type: "transfer", source: live.me, target: p.id }); live.target = p.id; renderOutput(); })),
-    ...devices.filter((p) => p.state && !p.state.paused).map((p) => item(`← from ${p.name} to here`, `continue on ${HERE}`,
-      () => { send({ type: "transfer", source: p.id, target: live.me }); backToMe(); })),
-    ...(speakers.length ? [el("hr"), el("small", {}, "Speakers")] : []),
-    ...speakers.map((p) => item(`${p.kind === "sonos" ? "🔈" : "🏠"} ${p.name}`, describe(p), () => { live.target = p.id; renderOutput(); }, live.target === p.id)),
-    ...speakers.filter(() => !audio.paused).map((p) => item(`→ to ${p.name}`, p.kind === "sonos" ? "continue on this speaker" : "play in sync on all speakers",
-      () => { send({ type: "transfer", source: live.me, target: p.id }); live.target = p.id; renderOutput(); })),
+    el("small", {}, playing ? "Play on — what's playing moves along" : "Play on — songs you start play there"),
+    row(live.me, "🔊", Here, playerName()),
+    ...devices.map((p) => row(p.id, p.kind === "phone" ? "📱" : "💻", p.name, describe(p))),
+    ...(speakers.length ? [el("small", {}, "Speakers")] : []),
+    ...speakers.map((p) => row(p.id, p.kind === "sonos" ? "🔈" : "🏠", p.name, p.kind === "multiroom" ? "all speakers in sync · " + describe(p) : describe(p))),
+    ...devices.filter((p) => p.id !== source && p.state && !p.state.paused && p.state.title).map((p) => item(`🎛 Control ${p.name}`, `playing: ${p.state.title} — control it without moving anything`,
+      () => { live.target = p.id; renderOutput(); })),
     el("hr"),
     item(`✎ Rename ${HERE}`, playerName(), () => {
       const n = prompt(`Name for ${HERE} (shown on your other devices)`, playerName());
       if (n?.trim()) { localStorage.setItem("playerName", n.trim().slice(0, 60)); send({ type: "rename", name: n.trim() }); }
     }),
   );
-  if (!devices.length) menu.insertBefore(el("small", {}, "Open NoTrackTunes on another device (browser or the Android app) to control it from here."), menu.children[2]);
+  if (!others.length) menu.insertBefore(el("small", {}, "Open NoTrackTunes on another device (browser or the Android app) to play there."), menu.children[2]);
   const r = ev.currentTarget.getBoundingClientRect();
   menu.style.right = Math.max(8, innerWidth - r.right) + "px";
   placeAbovePlayer(menu, r);
@@ -1990,6 +2033,12 @@ async function showChanges() {
   const renames = await api("/library/renames");
   const tags = state.features.tagging ? await api("/tagging/batches") : [];
   const when = (ts) => new Date(ts * 1000).toLocaleString();
+  if (renames.length || tags.length) $("#actions").append(el("button", { onclick: async () => {
+    if (!confirm(T("Clear this list? Files and tags stay as they are, but these changes can no longer be undone."))) return;
+    await api("/library/renames/clear", { method: "POST" });
+    if (state.features.tagging) await api("/tagging/history/clear", { method: "POST", body: { batches_only: true } });
+    showChanges();
+  } }, "Clear list"));
   $("#content").replaceChildren(el("div", { class: "insights" },
     el("section", { class: "card-sec" }, el("h4", {}, "Tag changes on many songs"),
       !state.features.tagging ? el("p", { class: "hint" }, "Turn on Tagging in Settings → Features to edit tags.") :
@@ -2018,15 +2067,20 @@ function brokenBox() {
   }).catch(() => {});
   return box;
 }
-async function findCovers() {
-  const close = dialog("Find missing covers", el("p", { class: "hint" }, "Looking up albums on MusicBrainz (about one per second)…"), el("p", { id: "cover-progress" }));
-  await api("/library/covers/find", { method: "POST", body: {} });
+async function findCovers(albums) {
+  if (!state.features.covers_online) {
+    if (confirm(T("Finding covers needs the feature “Find missing covers online” (it sends album and artist names to musicbrainz.org and coverartarchive.org). Open Settings → Features to turn it on?")))
+      { localStorage.setItem("settings-tab", "features"); show("settings"); }
+    return;
+  }
+  const close = dialog("Find missing covers", el("p", { class: "hint" }, "Looking up albums on MusicBrainz (about one per second). You can keep listening meanwhile."), el("p", { id: "cover-progress" }));
+  await api("/library/covers/find", { method: "POST", body: albums ? { albums } : {} });
   const poll = setInterval(async () => {
     const s = await api("/library/covers");
     const p = $("#cover-progress");
     if (!p) return clearInterval(poll);
     p.textContent = T(`${s.done} of ${s.total} albums checked · ${s.saved} covers saved`);
-    if (!s.running) { clearInterval(poll); p.append(el("br"), el("button", { onclick: () => { close(); show("insights", { tab: "library" }); } }, "Done")); }
+    if (!s.running) { clearInterval(poll); p.append(el("br"), el("button", { onclick: () => { close(); show(state.view, state.viewArg); } }, "Done")); }
   }, 1500);
 }
 

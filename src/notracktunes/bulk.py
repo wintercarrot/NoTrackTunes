@@ -147,6 +147,12 @@ class Renamer:
                     errors.append(str(e))
             return {"restored": done, "errors": errors[:20]}
 
+    def clear(self) -> int:
+        """Forget the rename log (files stay where they are; these renames can't be undone afterwards)."""
+        n = self.db.execute("SELECT COUNT(*) AS n FROM renames")[0]["n"]
+        self.db.execute("DELETE FROM renames")
+        return n
+
     def batches(self, limit: int = 20) -> list[dict]:
         return [dict(r) for r in self.db.execute(
             "SELECT batch, COUNT(*) AS files, MIN(at) AS at, SUM(undone) AS undone FROM renames "
@@ -196,17 +202,23 @@ class CoverFinder:
         with self._lock:
             if self.status["running"]:
                 return self.status
-            todo = self.missing()
-            if albums:
-                want = {(a.get("album"), a.get("artist")) for a in albums}
-                todo = [a for a in todo if (a["album"], a["artist"]) in want]
-            self.status = {"running": True, "done": 0, "total": len(todo), "saved": 0, "results": []}
-        threading.Thread(target=self._run, args=(todo,), name="covers", daemon=True).start()
+            self.status = {"running": True, "done": 0, "total": 0, "saved": 0, "results": []}
+        # Finding the albums without a cover reads every album's files: do that in the background too,
+        # so the request (and the browser's few connections, needed for playback) isn't held up.
+        threading.Thread(target=self._run, args=(albums,), name="covers", daemon=True).start()
         return self.status
 
-    def _run(self, todo: list[dict]) -> None:
+    def _run(self, albums: list[dict] | None) -> None:
         from .net import NetError, fetch_bytes
         from . import artwork
+        try:
+            todo = self.missing()
+        except Exception:
+            todo = []
+        if albums:
+            want = {(a.get("album"), a.get("artist")) for a in albums}
+            todo = [a for a in todo if (a["album"], a["artist"]) in want]
+        self.status["total"] = len(todo)
         for a in todo:
             result = {"album": a["album"], "artist": a["artist"], "status": "not found"}
             try:

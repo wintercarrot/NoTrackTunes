@@ -606,7 +606,7 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
     def cover(track_id: int):
         art = artwork.get(_track_path(track_id))
         if art is None:
-            raise HTTPException(404, "No cover")
+            raise HTTPException(404, "No cover", headers={"Cache-Control": "private, max-age=300"})
         data, mime = art
         return Response(data, media_type=mime, headers={
             "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"})
@@ -620,7 +620,9 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
                 return cover(r["id"])
             except HTTPException:
                 continue
-        raise HTTPException(404, "No cover")
+        # Let the browser remember "no cover" for a while: album grids otherwise ask again on every view,
+        # and those requests can take the browser's few connections that playback needs.
+        raise HTTPException(404, "No cover", headers={"Cache-Control": "private, max-age=300"})
 
     # ---- playlists ----------------------------------------------------------
     def _check_tracks(ids: list[int]) -> None:
@@ -1328,6 +1330,13 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
         def tag_history(track_id: int | None = None):
             return tagging.history(track_id)
 
+        class ClearHistoryIn(BaseModel):
+            batches_only: bool = False
+
+        @app.post("/api/tagging/history/clear", dependencies=auth)
+        def tag_history_clear(body: ClearHistoryIn | None = None):
+            return {"removed": tagging.clear_history(bool(body and body.batches_only))}
+
         @app.post("/api/tagging/history/{history_id}/revert", dependencies=auth)
         def tag_revert(history_id: int, body: RevertIn):
             return _tag_call(tagging.revert, history_id, body.force)
@@ -1500,6 +1509,10 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
     @app.get("/api/library/renames", dependencies=auth)
     def rename_batches():
         return renamer.batches()
+
+    @app.post("/api/library/renames/clear", dependencies=auth)
+    def rename_clear():
+        return {"removed": renamer.clear()}
 
     @app.post("/api/library/renames/{batch}/undo", dependencies=auth)
     def rename_undo(batch: str):

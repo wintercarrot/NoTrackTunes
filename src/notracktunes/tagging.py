@@ -352,6 +352,13 @@ class TaggingService:
                 errors.append(str(e))
         return {"reverted": done, "errors": errors[:20]}
 
+    def clear_history(self, batches_only: bool = False) -> int:
+        """Forget tag changes (the files keep their current tags; the changes can't be reverted afterwards)."""
+        where = " WHERE batch IS NOT NULL" if batches_only else ""
+        n = self.db.execute("SELECT COUNT(*) AS n FROM tag_history" + where)[0]["n"]
+        self.db.execute("DELETE FROM tag_history" + where)
+        return n
+
     def batches(self, limit: int = 50) -> list[dict]:
         rows = self.db.execute(
             "SELECT batch, COUNT(*) AS songs, MIN(applied_at) AS at, MAX(new_values) AS sample, "
