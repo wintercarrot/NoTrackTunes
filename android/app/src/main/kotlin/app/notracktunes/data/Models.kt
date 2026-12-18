@@ -19,7 +19,12 @@ data class Track(
     val plays: Int = 0,
     /** Set for music stored on this phone (offline mode); never sent to a server. */
     @kotlinx.serialization.Transient val localUri: String? = null,
+    /** Folder of a phone file (absolute path), for the Folders view. */
+    @kotlinx.serialization.Transient val folder: String? = null,
 )
+
+@Serializable
+data class Folder(val path: String, val name: String, val root: String = "", val tracks: Int = 0)
 
 /** Id used inside the player: "42" for a server track, "local:42" for a file on this phone. */
 val Track.mediaId: String get() = if (localUri != null) "local:$id" else id.toString()

@@ -175,6 +175,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openArtist(name: String) = launchSafe {
         browseTracks = if (localOnly) localTracks.filter { it.artist == name } else api()?.tracks(artist = name) ?: emptyList()
     }
+    // ---- folders (phone + server) ----
+    var phoneFolders by mutableStateOf<List<app.notracktunes.data.Folder>>(emptyList()); private set
+    var serverFolders by mutableStateOf<List<app.notracktunes.data.Folder>>(emptyList()); private set
+    private var phoneTracks: List<Track> = emptyList()
+    fun loadFolders() = launchSafe {
+        phoneTracks = LocalLibrary.load(app)
+        phoneFolders = LocalLibrary.folders(phoneTracks)
+        serverFolders = if (localOnly || serverOnline == false) emptyList() else try { api()?.folders() ?: emptyList() } catch (_: ApiException) { emptyList() }
+    }
+    fun openFolder(f: app.notracktunes.data.Folder, onPhone: Boolean) = launchSafe {
+        browseTracks = if (onPhone) phoneTracks.filter { it.folder == f.path }.sortedWith(compareBy({ it.trackNo ?: 0 }, { it.title?.lowercase() }))
+                       else api()?.folderTracks(f.path) ?: emptyList()
+    }
+    fun hideFolder(path: String) {
+        LocalLibrary.setExcluded(app, LocalLibrary.excluded(app) + path); refreshAll(); loadFolders()
+    }
+    fun unhideFolder(path: String) {
+        LocalLibrary.setExcluded(app, LocalLibrary.excluded(app) - path); refreshAll(); loadFolders()
+    }
+    fun rescanPhone() = launchSafe { LocalLibrary.rescan(app, phoneFolders.map { it.path }); refreshAll(); loadFolders() }
+
     fun openGenre(name: String) = launchSafe {
         browseTracks = if (localOnly) localTracks.filter { it.genre == name } else api()?.tracks(genre = name) ?: emptyList()
     }

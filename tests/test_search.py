@@ -28,3 +28,17 @@ def test_search_everything(tmp_path):
     assert r["albums"][0]["album"] == "OK Computer" and {t["title"] for t in r["tracks"]} == {"Airbag", "Paranoid Android"}
     assert c.get("/api/search?q=rock").json()["genres"][0]["name"] == "Rock"
     assert c.get("/api/search?q=%20").json()["tracks"] == []
+
+
+def test_folders(tmp_path):
+    from test_engine import make_wav
+    from notracktunes.scanner import scan_library
+    a, b = tmp_path / "Music", tmp_path / "Podcasts"
+    make_wav(a / "Rock" / "x.wav", title="X"); make_wav(a / "Rock" / "Live" / "y.wav", title="Y"); make_wav(b / "z.wav", title="Z")
+    make_wav(a / "Ro_ck" / "w.wav", title="W")
+    db = Database(":memory:"); scan_library(db, (a.resolve(), b.resolve()))
+    c = TestClient(create_app(Config(library_paths=(a, b), data_dir=tmp_path / "d"), db))
+    f = {x["name"]: x for x in c.get("/api/folders").json()}
+    assert set(f) == {"Rock", "Rock/Live", "Ro_ck", "Podcasts"} and f["Rock"]["tracks"] == 1
+    assert [t["title"] for t in c.get("/api/tracks", params={"folder": f["Rock"]["path"]}).json()] == ["X"]
+    assert [t["title"] for t in c.get("/api/tracks", params={"folder": f["Ro_ck"]["path"]}).json()] == ["W"]

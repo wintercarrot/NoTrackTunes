@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import os
 import secrets
 import re
 import hmac
@@ -425,7 +426,7 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
 
     @app.get("/api/tracks", dependencies=auth)
     def tracks(q: str | None = None, artist: str | None = None, album: str | None = None,
-               genre: str | None = None, limit: int = 500, offset: int = 0):
+               genre: str | None = None, folder: str | None = None, limit: int = 500, offset: int = 0):
         limit = max(1, min(limit, 5000))
         offset = max(0, offset)
         where, params = [], []
@@ -439,6 +440,12 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
             if val is not None:
                 where.append(f"{col} = ?")
                 params.append(val)
+        if folder is not None:
+            # songs directly in this folder (an absolute folder inside a library root)
+            d = folder.rstrip("/\\")
+            where.append("path LIKE ? ESCAPE '\\' AND instr(substr(path, ?), '/') = 0 AND instr(substr(path, ?), '\\') = 0")
+            esc = d.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            params += [esc + os.sep.replace("\\", "\\\\") + "%", len(d) + 2, len(d) + 2]
         sql = f"SELECT {TRACK_COLUMNS} FROM tracks"
         if where:
             sql += " WHERE " + " AND ".join(where)
@@ -460,6 +467,24 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
     def smart_search(q: str, tracks: int = 50):
         from .search import search
         return search(db, q[:200], TRACK_COLUMNS, track_limit=max(1, min(tracks, 500)))
+
+    @app.get("/api/folders", dependencies=auth)
+    def folders():
+        """Every folder that directly contains songs, relative to its library folder."""
+        counts: dict[str, int] = {}
+        for r in db.execute("SELECT path FROM tracks"):
+            d = os.path.dirname(r["path"])
+            counts[d] = counts.get(d, 0) + 1
+        out = []
+        for d, n in counts.items():
+            root = next((r for r in roots if Path(d) == r or Path(d).is_relative_to(r)), None)
+            if root is None:
+                continue
+            rel = str(Path(d).relative_to(root))
+            out.append({"path": d, "root": root.name or str(root), "name": rel if rel != "." else root.name or str(root),
+                        "tracks": n})
+        out.sort(key=lambda f: (f["root"].lower(), f["name"].lower()))
+        return out
 
     @app.get("/api/artists", dependencies=auth)
     def artists():

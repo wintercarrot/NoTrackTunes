@@ -613,6 +613,41 @@ private fun StayReachable() {
 }
 
 @Composable
+private fun PhoneFolders(vm: MainViewModel) {
+    val context = LocalContext.current
+    val L = app.notracktunes.data.LocalLibrary
+    var all by remember { mutableStateOf(L.allAudio(context)) }
+    var min by remember { mutableStateOf(L.minSeconds(context)) }
+    var hidden by remember { mutableStateOf(L.excluded(context)) }
+    Text("NoTrackTunes shows the music from every folder (internal storage and SD card). Browse them in Library → Folders.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Row(Modifier.fillMaxWidth().clickable { all = !all; L.setAllAudio(context, all); vm.refreshAll() }, verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Include all audio")
+            Text("Also recordings, podcasts and audiobooks that Android doesn't count as music.", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        androidx.compose.material3.Switch(all, { all = it; L.setAllAudio(context, it); vm.refreshAll() })
+    }
+    Text("Skip short files", style = MaterialTheme.typography.bodyMedium)
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf(0 to "Off", 10 to "< 10 s", 30 to "< 30 s", 60 to "< 1 min").forEach { (v, l) ->
+            androidx.compose.material3.FilterChip(min == v, { min = v; L.setMinSeconds(context, v); vm.refreshAll() }, label = { Text(l) })
+        }
+    }
+    if (hidden.isNotEmpty()) {
+        Text("Hidden folders", style = MaterialTheme.typography.bodyMedium)
+        hidden.sorted().forEach { f ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(f.removePrefix("/storage/emulated/0"), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                TextButton(onClick = { vm.unhideFolder(f); hidden = hidden - f }) { Text("Show") }
+            }
+        }
+    }
+    OutlinedButton(onClick = { vm.rescanPhone() }, Modifier.fillMaxWidth()) { Text("Rescan phone for new music") }
+}
+
+@Composable
 private fun VolumeLeveling() {
     val context = LocalContext.current
     var mode by remember { mutableStateOf(app.notracktunes.playback.ReplayGain.mode(context)) }
@@ -662,11 +697,11 @@ fun MoreTab(vm: MainViewModel, settings: ServerSettings, player: PlayerConnectio
             Text("Offline mode", style = MaterialTheme.typography.titleMedium)
             Text("Playing the music stored on this phone. Nothing is sent anywhere.")
             vm.stats?.let { Text("${it.tracks} tracks found on this phone") }
-            OutlinedButton(onClick = { vm.refreshAll() }, Modifier.fillMaxWidth()) { Text("Rescan phone") }
             Group("Sound") {
                 OutlinedButton(onClick = { vm.tool = Tool.Sound }, Modifier.fillMaxWidth()) { Text("🎚 Equalizer & sound") }
                 VolumeLeveling()
             }
+            Group("Music folders on this phone", collapsed = false) { PhoneFolders(vm) }
             Button(onClick = { vm.disconnect() }, Modifier.fillMaxWidth()) { Text("Connect to a NoTrackTunes server") }
             Text("With a server you also get playlists, syncing, remote control between devices, tagging and downloads.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -706,6 +741,7 @@ fun MoreTab(vm: MainViewModel, settings: ServerSettings, player: PlayerConnectio
                 OutlinedButton(onClick = { vm.tool = Tool.Sound }, Modifier.fillMaxWidth()) { Text("🎚 Equalizer & sound") }
                 VolumeLeveling()
             }
+            Group("Music folders on this phone", collapsed = true) { PhoneFolders(vm) }
             Group("Advanced", collapsed = true) {
                 if (settings.baseUrl.startsWith("http://")) Text(
                     "⚠ Unencrypted http. That's fine over WireGuard, Tailscale or your own Wi-Fi, because the VPN or network protects it. " +

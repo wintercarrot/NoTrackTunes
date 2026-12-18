@@ -165,13 +165,29 @@ private fun MusicPermission(vm: MainViewModel) {
 
 // ---------------------------------------------------------------- library: songs / artists / genres
 
-private enum class Browse(val label: String) { Songs("Songs"), Artists("Artists"), Genres("Genres") }
+private enum class Browse(val label: String) { Songs("Songs"), Artists("Artists"), Genres("Genres"), Folders("Folders") }
 
 @Composable
 fun LibraryTab(vm: MainViewModel, player: PlayerConnection) {
     var mode by rememberSaveable { mutableStateOf(Browse.Songs) }
     var openArtist by rememberSaveable { mutableStateOf<String?>(null) }
     var openGenre by rememberSaveable { mutableStateOf<String?>(null) }
+    var openFolder by remember { mutableStateOf<Pair<app.notracktunes.data.Folder, Boolean>?>(null) }
+    openFolder?.let { (f, onPhone) ->
+        BackHandler { openFolder = null }
+        LaunchedEffect(f.path, onPhone) { vm.openFolder(f, onPhone) }
+        val list = vm.browseTracks
+        TrackList(vm, list, player, header = {
+            Column {
+                BackTitle(f.name) { openFolder = null }
+                Text((if (onPhone) "On this phone · " else "On the server · ") + f.path, Modifier.padding(horizontal = 16.dp),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (list.isNotEmpty()) PlayAllRow({ vm.play(player, list, 0) }, { vm.shuffle(player, list) },
+                    if (onPhone || vm.localOnly) null else ({ vm.download(list) }), { vm.addToQueue(player, list) })
+            }
+        }) { i -> vm.play(player, list, i) }
+        return
+    }
     val opened = openArtist ?: openGenre
     if (opened != null) {
         BackHandler { openArtist = null; openGenre = null }
@@ -207,6 +223,34 @@ fun LibraryTab(vm: MainViewModel, player: PlayerConnection) {
                 if (vm.tracks.isNotEmpty()) PlayAllRow({ vm.play(player, vm.tracks, 0) }, { vm.shuffle(player, vm.tracks) })
             }
         }) { i -> vm.play(player, vm.tracks, i) }
+        Browse.Folders -> {
+            LaunchedEffect(Unit) { vm.loadFolders() }
+            var menuFor by remember { mutableStateOf<String?>(null) }
+            LazyColumn(Modifier.fillMaxSize()) {
+                item { Spacer(Modifier.height(12.dp)); chips(); MusicPermission(vm); Spacer(Modifier.height(4.dp)) }
+                if (!vm.localOnly && vm.serverFolders.isNotEmpty()) {
+                    item { Text("On the server", Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.titleSmall) }
+                    items(vm.serverFolders, key = { "s" + it.path }) { f ->
+                        FolderRow(f.name, "${f.root} · ${f.tracks} songs") { openFolder = f to false }
+                    }
+                }
+                item {
+                    Text("On this phone", Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.titleSmall)
+                    Text("Every folder with music, on internal storage and SD card. Long-press a folder to hide it; hidden folders and more options: More → Music folders on this phone.",
+                        Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (vm.phoneFolders.isEmpty()) item { Text("No music found on this phone.", Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                items(vm.phoneFolders, key = { "p" + it.path }) { f ->
+                    Box {
+                        FolderRow(f.name, "${f.root.removePrefix("/storage/emulated/0").ifEmpty { "/" }} · ${f.tracks} songs",
+                            onLongClick = { menuFor = f.path }) { openFolder = f to true }
+                        DropdownMenu(menuFor == f.path, { menuFor = null }) {
+                            DropdownMenuItem({ Text("Hide this folder") }, { menuFor = null; vm.hideFolder(f.path) })
+                        }
+                    }
+                }
+            }
+        }
         Browse.Artists, Browse.Genres -> {
             val names = if (mode == Browse.Artists) vm.artists else vm.genres
             LazyColumn(Modifier.fillMaxSize()) {
@@ -220,6 +264,20 @@ fun LibraryTab(vm: MainViewModel, player: PlayerConnection) {
             }
         }
     }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FolderRow(name: String, sub: String, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick).padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text("📁", style = MaterialTheme.typography.titleMedium); Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+    HorizontalDivider()
 }
 
 // ---------------------------------------------------------------- albums

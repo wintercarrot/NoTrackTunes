@@ -105,6 +105,8 @@ class Api(val base: HttpUrl, private val http: OkHttpClient) {
     suspend fun smartPlaylists(): List<SmartPlaylist> = call("GET", "api/smart")
     suspend fun smart(id: Int): SmartDetail = call("GET", "api/smart/$id")
     suspend fun artists(): List<String> = call("GET", "api/artists")
+    suspend fun folders(): List<Folder> = call("GET", "api/folders")
+    suspend fun folderTracks(path: String): List<Track> = call("GET", "api/tracks", query = mapOf("folder" to path, "limit" to "5000"))
     suspend fun genres(): List<String> = call("GET", "api/genres")
     suspend fun createPlaylist(name: String): PlaylistDetail =
         call("POST", "api/playlists", json.encodeToString(NameIn.serializer(), NameIn(name)))
