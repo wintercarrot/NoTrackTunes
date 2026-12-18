@@ -1577,10 +1577,10 @@ function buildGraph() {
   const filters = EQ_BANDS.map((f) => { const n = ctx.createBiquadFilter(); n.type = "peaking"; n.frequency.value = f; n.Q.value = 1.4; return n; });
   const bass = ctx.createBiquadFilter(); bass.type = "lowshelf"; bass.frequency.value = 110;
   const mono = ctx.createGain(); mono.channelCount = 1; mono.channelCountMode = "explicit"; mono.channelInterpretation = "speakers";
-  const out = ctx.createGain();
+  const out = ctx.createGain(); const vol = ctx.createGain();
   let node = src; for (const f of filters) { node.connect(f); node = f; } node.connect(bass);
-  graph = { ctx, filters, bass, mono, out };
-  routeMono(); out.connect(ctx.destination);
+  graph = { ctx, filters, bass, mono, out, vol };
+  routeMono(); out.connect(vol); vol.connect(ctx.destination); applyVolume();
   audio.addEventListener("play", () => ctx.resume().catch(() => {}));
 }
 function routeMono() {
@@ -1631,7 +1631,12 @@ function openSound() {
 $("#sound-btn").addEventListener("click", openSound);
 applySound();
 
-function applyVolume() { audio.volume = Math.max(0, Math.min(1, userVolume * rgFactor)); }
+// Once Web Audio owns the output, WebKit ignores audio.volume, so the volume goes through a gain node then.
+function setOutVolume(v) {
+  v = Math.max(0, Math.min(1, v));
+  if (graph) { audio.volume = 1; graph.vol.gain.value = v; } else audio.volume = v;
+}
+function applyVolume() { setOutVolume(userVolume * rgFactor); }
 function setUserVolume(v) { userVolume = Math.max(0, Math.min(1, Number(v))); applyVolume(); localStorage.setItem("volume", userVolume); }
 
 // Preload the next song shortly before the end so the change-over is quick.
@@ -2043,7 +2048,7 @@ function setSleep(minutes) {
     const left = sleepT.until - Date.now();
     if (left <= 0) { audio.pause(); cancelSleep(); return; }
     $("#sleep-btn").textContent = T(`🌙 ${Math.ceil(left / 60000)}′`);
-    if (left < 30000) audio.volume = Math.max(0, userVolume * rgFactor * (left / 30000));   // fade out over the last 30 s
+    if (left < 30000) setOutVolume(userVolume * rgFactor * (left / 30000));   // fade out over the last 30 s
     sleepT.timer = setTimeout(tick, left < 30000 ? 250 : 5000);
   };
   tick();

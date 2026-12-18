@@ -55,7 +55,9 @@ def run_desktop(config_path: Path) -> int:
     webview.settings["ALLOW_DOWNLOADS"] = True          # backups
     webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
     webview.create_window("NoTrackTunes", url, width=1200, height=780, min_size=(720, 480), text_select=True)
-    webview.start(private_mode=False, user_agent=None)  # keeps the login between starts
+    icon = Path(__file__).parent / "web" / "icon.png"      # window/taskbar icon on Linux (Windows uses the .exe icon)
+    webview.start(private_mode=False, user_agent=None,     # keeps the login between starts
+                  **({"icon": str(icon)} if icon.exists() else {}))
     if started is not None:
         cli.stop_engine()
         started.join(timeout=8)

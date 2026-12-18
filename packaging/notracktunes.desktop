@@ -3,6 +3,6 @@ Type=Application
 Name=NoTrackTunes
 Comment=Privacy-first music player
 Exec=notracktunes-desktop
-Icon=audio-x-generic
+Icon=notracktunes
 Categories=AudioVideo;Audio;Player;
 Terminal=false

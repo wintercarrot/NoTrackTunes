@@ -31,13 +31,13 @@ jobs:
         shell: bash
         run: |
           uv run --extra desktop --with pyinstaller pyinstaller --noconfirm --clean --onedir --windowed \
-            --name notracktunes-desktop --collect-data notracktunes --collect-submodules notracktunes \
+            --name notracktunes-desktop --icon packaging/notracktunes.ico --collect-data notracktunes --collect-submodules notracktunes \
             --collect-submodules uvicorn --collect-submodules mutagen --collect-all pycrdt \
             --collect-submodules websockets --collect-all yt_dlp --collect-all imageio_ffmpeg --collect-submodules webview packaging/desktop_entry.py
           if [ "$RUNNER_OS" = "Windows" ]; then
             7z a NoTrackTunes-Windows.zip ./dist/notracktunes-desktop
           else
-            cp packaging/notracktunes.desktop dist/notracktunes-desktop/
+            cp packaging/notracktunes.desktop packaging/notracktunes.png dist/notracktunes-desktop/
             tar -czf NoTrackTunes-Linux.tar.gz -C dist notracktunes-desktop
           fi
       - uses: actions/upload-artifact@v4
