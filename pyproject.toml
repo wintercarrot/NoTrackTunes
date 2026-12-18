@@ -14,15 +14,16 @@ dependencies = [
     "websockets>=17.4",
     "cryptography>=51.0.1",
     "segno>=1.6.6",
+    # Downloads work out of the box: yt-dlp plus a bundled ffmpeg (no system packages needed).
+    "yt-dlp>=2026.12.12",
+    "imageio-ffmpeg>=0.6",
 ]
 
 [project.scripts]
 notracktunes = "notracktunes.__main__:main"
 
 [project.optional-dependencies]
-downloads = [
-    "yt-dlp>=2026.12.12",
-]
+downloads = []   # kept so `pip install notracktunes[downloads]` still works; everything is included now
 # Own window on Windows/Linux (`notracktunes desktop`). Linux also needs WebKitGTK or Qt, see README.
 desktop = [
     "pywebview>=5; sys_platform != 'linux'",

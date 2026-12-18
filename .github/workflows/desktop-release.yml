@@ -33,7 +33,7 @@ jobs:
           uv run --extra desktop --with pyinstaller pyinstaller --noconfirm --clean --onedir --windowed \
             --name notracktunes-desktop --collect-data notracktunes --collect-submodules notracktunes \
             --collect-submodules uvicorn --collect-submodules mutagen --collect-all pycrdt \
-            --collect-submodules websockets --collect-submodules webview packaging/desktop_entry.py
+            --collect-submodules websockets --collect-all yt_dlp --collect-all imageio_ffmpeg --collect-submodules webview packaging/desktop_entry.py
           if [ "$RUNNER_OS" = "Windows" ]; then
             7z a NoTrackTunes-Windows.zip ./dist/notracktunes-desktop
           else

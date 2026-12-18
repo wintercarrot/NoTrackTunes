@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import time
 import os
 import re
 import shutil
@@ -31,10 +32,25 @@ _SAFE_ENV_KEYS = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT")
 
 
 def _base_cmd() -> list[str] | None:
+    if getattr(sys, "frozen", False):
+        # Packaged app (PyInstaller): the engine binary runs yt-dlp itself (see packaging/*_entry.py).
+        return [sys.executable, "--run-yt-dlp"]
     if importlib.util.find_spec("yt_dlp") is not None:
         return [sys.executable, "-m", "yt_dlp"]
     exe = shutil.which("yt-dlp")
     return [exe] if exe else None
+
+
+def ffmpeg_path() -> str | None:
+    """System ffmpeg if there is one, else the copy bundled with imageio-ffmpeg."""
+    exe = shutil.which("ffmpeg")
+    if exe:
+        return exe
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
 
 
 def _clean(value, limit: int = 300) -> str | None:
@@ -124,19 +140,27 @@ class YtDlpProvider(DownloadProvider):
         if not _VIDEO_ID.match(result.ref):
             raise ProviderError("Invalid video id")
         url = f"https://www.youtube.com/watch?v={result.ref}"
-        has_ffmpeg = shutil.which("ffmpeg") is not None
-        if has_ffmpeg:
+        ffmpeg = ffmpeg_path()
+        if ffmpeg:
             # Extract audio without re-encoding (keeps original quality) and embed tags.
-            fmt_args = ["-f", "bestaudio/best", "-x", "--embed-metadata"]
+            fmt_args = ["-f", "bestaudio/best", "-x", "--embed-metadata", "--ffmpeg-location", ffmpeg]
         else:
             # No ffmpeg: pick a natively audio-only container mutagen can read.
             fmt_args = ["-f", "bestaudio[ext=m4a]/bestaudio[ext=mp3]"]
-        proc = self._exec([
-            *fmt_args,
-            "--windows-filenames", "--trim-filenames", "120",
-            "-P", str(dest_dir),
-            "-o", "%(uploader,channel|Unknown)s/%(title)s.%(ext)s",
-            "--print", "after_move:filepath",
-            "--", url,
-        ], timeout=DOWNLOAD_TIMEOUT, cwd=dest_dir)
+        args = [*fmt_args, "--retries", "5", "--fragment-retries", "5",
+                "--windows-filenames", "--trim-filenames", "120",
+                "-P", str(dest_dir),
+                "-o", "%(uploader,channel|Unknown)s/%(title)s.%(ext)s",
+                "--print", "after_move:filepath"]
+        # YouTube sometimes answers 403 for one client; try again with other clients before giving up.
+        attempts = [[], ["--extractor-args", "youtube:player_client=tv,web_safari,mweb"],
+                    ["--extractor-args", "youtube:player_client=web_embedded,ios"]]
+        for i, extra in enumerate(attempts):
+            try:
+                proc = self._exec([*args, *extra, "--", url], timeout=DOWNLOAD_TIMEOUT, cwd=dest_dir)
+                break
+            except ProviderError as e:
+                if i == len(attempts) - 1 or not any(k in str(e) for k in ("403", "Forbidden", "Sign in", "unavailable")):
+                    raise
+                time.sleep(1 + i)
         return [Path(line) for line in proc.stdout.splitlines() if line.strip()]

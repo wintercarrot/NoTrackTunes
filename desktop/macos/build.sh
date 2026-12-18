@@ -16,7 +16,7 @@ if [ "${1:-}" = "--with-engine" ]; then
   (cd ../.. && uv run --with pyinstaller pyinstaller --noconfirm --clean --onedir --name notracktunes \
       --distpath desktop/macos/build/engine-dist --workpath desktop/macos/build/engine-work \
       --collect-data notracktunes --collect-submodules notracktunes --collect-submodules uvicorn \
-      --collect-submodules mutagen --collect-submodules pycrdt --collect-all pycrdt --collect-submodules websockets \
+      --collect-submodules mutagen --collect-submodules pycrdt --collect-all pycrdt --collect-submodules websockets --collect-all yt_dlp --collect-all imageio_ffmpeg \
       packaging/engine_entry.py)
   cp -R build/engine-dist/notracktunes "$APP/Contents/Resources/engine"
 fi
