@@ -29,6 +29,7 @@ on your computer and your phone, and nothing leaves your devices unless you swit
 - 🧰 **Tools for your library.** Fix tags with MusicBrainz, find duplicates and missing covers, rename files,
   import playlists from Spotify & co., download music (YouTube, Soulseek) — each optional.
 - 🔊 **Speakers.** Sonos and Snapcast multi-room, controlled from any device.
+- 🌍 **English and German**, light/dark/black themes and accent colours.
 
 ## Download
 

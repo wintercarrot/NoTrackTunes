@@ -479,6 +479,8 @@ from a song's long-press menu (MusicBrainz lookup incl. genre, or by hand; undo 
   `uv tool install 'notracktunes[desktop]'`). Windows uses the built-in WebView2, Linux uses Qt WebEngine from pip.
   Ready-made downloads for all three systems are built by `.github/workflows/desktop-release.yml` when you push a version tag.
 
+**Language:** English or German (Deutsch) in the web interface, the desktop apps and the phone app. It follows your system language; change it in ⚙ Settings → General → Look (phone: More → Appearance & language).
+
 The desktop apps look like a music app: the player sits at the top (controls, a centred display with title and
 progress), the sidebar has *Library → Recently added, Artists, Albums, Songs, Genres*, albums are big covers, and every
 album and artist has its own page (cover, Play / Shuffle / Radio, the songs; an artist's albums). The device menu says
