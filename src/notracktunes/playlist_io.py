@@ -1,6 +1,6 @@
 """Playlist import/export.
 
-Import: M3U/M3U8, XSPF, CSV (Spotify via Exportify, TuneMyMusic, Soundiiz, Apple Music/Deezer exports…),
+Import: M3U/M3U8, PLS, WPL/ZPL (Windows Media / Zune), ASX, XSPF, iTunes "Library.xml" (all its playlists), CSV (Spotify via Exportify, TuneMyMusic, Soundiiz, Apple Music/Deezer exports…),
 plain text ("Artist - Title" per line), or a public YouTube / YouTube Music playlist link (via yt-dlp, only
 with the downloads feature). Songs are matched against the library by file path, then artist + title,
 then a unique title with a similar length. Missing songs are remembered with the playlist and can be
@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import csv
 import io
+import plistlib
 import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -67,7 +68,13 @@ def parse(filename: str, data: bytes) -> tuple[list[dict], str | None]:
             continue
     if text is None:
         raise ImportError_("Can't read this file (unknown text encoding)")
-    head = text.lstrip()[:200].lower()
+    head = text.lstrip()[:400].lower()
+    if ext == ".pls" or head.startswith("[playlist]"):
+        return _pls(text), name
+    if ext in (".wpl", ".zpl") or "<smil" in head:
+        return _wpl(text), _xml_title(text) or name
+    if ext in (".asx", ".wax", ".wvx") or head.startswith("<asx"):
+        return _asx(text), _xml_title(text) or name
     if ext == ".xspf" or head.startswith("<?xml") or "<playlist" in head:
         items, title = _xspf(text)
         return items, title or name
@@ -100,6 +107,125 @@ def _m3u(text: str) -> list[dict]:
         if len(out) >= MAX_ITEMS:
             break
     return out
+
+
+PLAYLIST_EXTENSIONS = frozenset({".m3u", ".m3u8", ".pls", ".wpl", ".zpl", ".asx", ".wax", ".wvx", ".xspf"})
+
+
+def file_path(loc: str | None) -> str | None:
+    """A playlist entry → a path string: file:// URLs (also file://localhost/, file:///C:/…) decoded,
+    Windows backslashes kept for the matcher (it compares path endings). Web URLs → None."""
+    if not loc:
+        return None
+    loc = loc.strip()
+    if loc.lower().startswith("file:"):
+        p = unquote(urlparse(loc).path)
+        if re.match(r"^/[A-Za-z]:[/\\]", p):  # /C:/Music/… → C:/Music/…
+            p = p[1:]
+        return p
+    if re.match(r"^[a-z][a-z0-9+.-]*://", loc, re.I):
+        return None  # http(s)/rtsp streams aren't library songs
+    return loc
+
+
+def _pls(text: str) -> list[dict]:
+    files, titles, lengths = {}, {}, {}
+    for line in text.splitlines():
+        m = re.match(r"^\s*(File|Title|Length)(\d+)\s*=\s*(.*)$", line, re.I)
+        if m:
+            {"file": files, "title": titles, "length": lengths}[m.group(1).lower()][int(m.group(2))] = m.group(3).strip()
+    out = []
+    for n in sorted(files):
+        path = file_path(files[n])
+        if path is None:
+            continue
+        a, t = _split_artist_title(titles[n]) if titles.get(n) else _split_artist_title(Path(path.replace("\\", "/")).stem)
+        try:
+            d = float(lengths.get(n) or 0)
+        except ValueError:
+            d = 0
+        if it := _item(t, a, None, d if d > 0 else None, path):
+            out.append(it)
+        if len(out) >= MAX_ITEMS:
+            break
+    return out
+
+
+def _no_entities(text: str) -> None:
+    low = text[:200000].lower()
+    if "<!doctype" in low or "<!entity" in low:
+        raise ImportError_("Playlist files with DOCTYPE/ENTITY declarations are not accepted")
+
+
+def _xml_title(text: str) -> str | None:
+    m = re.search(r"<title>\s*([^<]{1,200}?)\s*</title>", text, re.I)
+    return m.group(1) if m else None
+
+
+def _paths_items(paths: list[str]) -> list[dict]:
+    out = []
+    for raw in paths:
+        path = file_path(raw.replace("&amp;", "&").replace("&apos;", "'").replace("&quot;", '"'))
+        if path is None:
+            continue
+        a, t = _split_artist_title(Path(path.replace("\\", "/")).stem)
+        if it := _item(t, a, None, None, path):
+            out.append(it)
+        if len(out) >= MAX_ITEMS:
+            break
+    return out
+
+
+def _wpl(text: str) -> list[dict]:
+    """Windows Media Player / Zune: <media src="..\\Music\\song.mp3"/>. Regex, because these files are often not
+    strictly valid XML."""
+    _no_entities(text)
+    return _paths_items(re.findall(r"<media\b[^>]*?\bsrc\s*=\s*[\"']([^\"']+)[\"']", text, re.I))
+
+
+def _asx(text: str) -> list[dict]:
+    _no_entities(text)
+    return _paths_items(re.findall(r"<ref\b[^>]*?\bhref\s*=\s*[\"']([^\"']+)[\"']", text, re.I))
+
+
+# iTunes / Music.app "Library.xml": playlists that are only views of the library itself.
+_ITUNES_SKIP = ("Master", "Distinguished Kind", "Folder", "Smart Info", "Visible")
+ITUNES_MAX_BYTES = 200 * 1024 * 1024
+
+
+def parse_itunes(data: bytes) -> list[tuple[str, list[dict]]]:
+    """All user playlists of an iTunes library export → [(name, items)]."""
+    if len(data) > ITUNES_MAX_BYTES:
+        raise ImportError_("iTunes library file too large")
+    if b"<!entity" in data[:200000].lower():   # the standard plist DOCTYPE is fine; entity tricks aren't
+        raise ImportError_("iTunes library files with ENTITY declarations are not accepted")
+    try:
+        pl = plistlib.loads(data, fmt=plistlib.FMT_XML)
+    except Exception as e:
+        raise ImportError_(f"Not a valid iTunes library file: {e}") from e
+    tracks = pl.get("Tracks") or {}
+    out = []
+    for p in (pl.get("Playlists") or [])[:2000]:
+        if not isinstance(p, dict) or any(p.get(k) for k in _ITUNES_SKIP if k != "Visible") or p.get("Visible") is False:
+            continue
+        items = []
+        for ref in (p.get("Playlist Items") or [])[:MAX_ITEMS]:
+            t = tracks.get(str(ref.get("Track ID"))) if isinstance(ref, dict) else None
+            if not isinstance(t, dict):
+                continue
+            ms = t.get("Total Time")
+            if it := _item(t.get("Name"), t.get("Artist"), t.get("Album"),
+                           ms / 1000 if isinstance(ms, (int, float)) and ms > 0 else None, file_path(t.get("Location"))):
+                items.append(it)
+        name = str(p.get("Name") or "").strip()[:200]
+        if name and items:
+            out.append((name, items))
+    return out
+
+
+def is_itunes(filename: str, data: bytes) -> bool:
+    head = data[:3000].decode("utf-8", "replace")
+    return filename.lower().endswith(".xml") and "<plist" in head and ("Tracks" in head or "Major Version" in head)
 
 
 def _xspf(text: str) -> tuple[list[dict], str | None]:
@@ -196,11 +322,21 @@ def _txt(text: str) -> list[dict]:
 
 # ---------------------------------------------------------------- matching
 
+def _tail(p: str, n: int) -> str:
+    parts = [x for x in re.split(r"[/\\]+", p) if x and x not in (".", "..")]
+    return "/".join(parts[-n:]).lower() if len(parts) >= n else ""
+
+
 class Matcher:
     def __init__(self, db: Database, roots: tuple[Path, ...] = ()):
         self.by_path, self.by_key, self.by_title = {}, {}, {}
+        self.by_tail: dict[tuple[int, str], int | None] = {}   # last 1–3 path parts → id (None = ambiguous)
         for r in db.execute("SELECT id, path, title, artist, albumartist, duration FROM tracks"):
             self.by_path[r["path"]] = r["id"]
+            for n in (1, 2, 3):
+                k = (n, _tail(r["path"], n))
+                if k[1]:
+                    self.by_tail[k] = None if k in self.by_tail and self.by_tail[k] != r["id"] else r["id"]
             nt = norm(r["title"])
             if not nt:
                 continue
@@ -209,17 +345,25 @@ class Matcher:
             self.by_title.setdefault(nt, []).append((r["id"], r["duration"]))
         self.roots = roots
 
-    def match(self, it: dict) -> int | None:
+    def match(self, it: dict, base: Path | None = None) -> int | None:
+        """base: the folder of the playlist file, for relative paths in it."""
         if it.get("path"):
             p = it["path"]
             if p in self.by_path:
                 return self.by_path[p]
             try:
-                rp = str(Path(p).expanduser().resolve())
-                if rp in self.by_path:
-                    return self.by_path[rp]
+                cand = Path(p.replace("\\", "/")) if "\\" in p and not re.match(r"^[A-Za-z]:", p) else Path(p)
+                for c in ([base / cand] if base is not None and not cand.is_absolute() else []) + [cand.expanduser()]:
+                    rp = str(c.resolve())
+                    if rp in self.by_path:
+                        return self.by_path[rp]
             except (OSError, ValueError):
                 pass
+            # Moved library / other computer / Windows paths: same file name in the same album folder(s).
+            for n in (3, 2):
+                tid = self.by_tail.get((n, _tail(p, n)))
+                if tid:
+                    return tid
         nt = norm(it.get("title"))
         if not nt:
             return None
