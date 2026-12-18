@@ -432,6 +432,28 @@ collapsible **Tools** group. Settings has tabs — **General** (music folders, p
 (pairing, linked computers) and **Advanced** (network access, backup, settings file). The app's *More* tab is grouped into
 Server, Tools, Music on this phone, Sound and a folded **Advanced** section.
 
+## Library cleanup
+
+**Tools → 🧹 Library cleanup** goes through the whole library in one pass, shows everything it would change, and only
+acts when you click **Apply** (every step can be switched off, every single item unticked). It runs in the background.
+
+| Step | What it does |
+|---|---|
+| Junk files | `.DS_Store`, `Thumbs.db`, `desktop.ini`, macOS `._` copies, unfinished downloads (`.part`, `.crdownload`, …) → trash |
+| Unreadable files | files that aren't readable audio → trash |
+| Duplicates | the same song several times, also in different formats: the best copy stays (lossless, then bitrate, then tags); playlists, queue, play counts and ratings move over to it; the others → trash |
+| Playlists | every playlist file in the library — **M3U, M3U8, PLS, WPL, ZPL, ASX, XSPF and iTunes/Music `Library.xml`** (all its playlists) — with absolute, relative, `file://` or Windows paths (`C:\Music\…`), even from another computer. The same playlist in several files or formats (same name, or mostly the same songs) becomes **one** playlist without repeats; songs that aren't in the library are remembered. Optional: save them as clean `.m3u8` files in a `Playlists` folder (relative paths), old files → trash |
+| Tags | local only: album artist where an album lacks it, track number / artist / title from the file name of untagged files (`03 - Artist - Title.mp3`), stray spaces |
+| Organize folders | `Album artist/Album/01 Title.ext` (pattern editable; several discs → `1-01 Title`); lyrics (`.lrc`) and folder covers move along; empty folders are removed. Files with too few tags stay where they are |
+| Missing covers | with *Find missing covers online* on: afterwards, look up covers |
+
+Nothing is deleted: removed files go to the restorable trash (**Duplicates** page, *Empty trash* deletes for real),
+renames and tag changes can be undone under **Bulk changes & undo**. Everything happens on your computer.
+
+**Formats:** MP3, FLAC, Ogg/Opus, M4A/AAC/ALAC, WAV, AIFF, APE, WavPack, **WMA, Musepack, TTA, DSD (DSF/DFF), Speex**.
+Formats browsers and phones can't play (WMA, APE, WavPack, Musepack, TTA, DSD, AIFF) are converted to FLAC on the fly
+(lossless, cached up to 2 GB in the data folder, your files stay as they are), so they play everywhere and seeking works.
+
 ## Song lists
 
 Click a column header (Title, Artist, Album, Time, Plays, Rating, #) to sort; click again to reverse, a third time for the

@@ -26,6 +26,7 @@ on your computer and your phone, and nothing leaves your devices unless you swit
 - 📱💻 **All your devices.** Android, macOS, Windows, Linux and any browser. Start a song on one, continue on another.
 - 🎵 **A real music player.** Albums with covers, artists, folders, playlists, smart playlists, lyrics, equalizer,
   sleep timer, alarm, widget, ratings, offline radio, podcasts and audiobooks.
+- 🧹 **Library cleanup.** One pass over a messy library: junk, duplicates, playlists in every format merged, tags, tidy album folders — previewed, undoable.
 - 🧰 **Tools for your library.** Fix tags with MusicBrainz, find duplicates and missing covers, rename files,
   import playlists from Spotify & co., download music (YouTube, Soulseek) — each optional.
 - 🔊 **Speakers.** Sonos and Snapcast multi-room, controlled from any device.
