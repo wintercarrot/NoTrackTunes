@@ -1,0 +1,1 @@
+Bibliothek aufräumen: iTunes-/Music.app-Mediatheken erkannt (sicherer Modus, solange du sie nutzt, Cover aus ihrem Cache), Videos/Bücher/Apps/Klingeltöne in eigene Ordner, Ordner für Compilations und Hörbücher, leere Ordner; Playlists werden nicht mehr zu einer großen zusammengelegt; bessere Cover-Suche, eigenes Coverbild wählen; Tag-Bearbeitung leichter zu finden.

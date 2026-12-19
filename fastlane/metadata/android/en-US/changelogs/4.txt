@@ -1,0 +1,1 @@
+Library cleanup: iTunes/Music.app libraries recognised (safe mode while you still use it, covers from its artwork cache), videos/books/apps/ringtones to their own folders, compilations and audiobooks folders, empty folders; playlists no longer merged into one big list; better cover search, choose your own cover image; tag editing easier to find.
