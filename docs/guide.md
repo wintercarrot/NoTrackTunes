@@ -444,11 +444,18 @@ acts when you click **Apply** (every step can be switched off, every single item
 | Duplicates | the same song several times, also in different formats: the best copy stays (lossless, then bitrate, then tags); playlists, queue, play counts and ratings move over to it; the others → trash |
 | Playlists | every playlist file in the library — **M3U, M3U8, PLS, WPL, ZPL, ASX, XSPF and iTunes/Music `Library.xml`** (all its playlists) — with absolute, relative, `file://` or Windows paths (`C:\Music\…`), even from another computer. The same playlist in several files or formats (same name, or ≥ 90 % the same songs) becomes **one** playlist without repeats; songs that aren't in the library are remembered. Optional: save them as clean `.m3u8` files in a `Playlists` folder (relative paths), old files → trash |
 | Tags | local only: album artist where an album lacks it, track number / artist / title from the file name of untagged files (`03 - Artist - Title.mp3`), stray spaces |
-| Organize folders | `Album artist/Album/01 Title.ext` (pattern editable; several discs → `1-01 Title`); lyrics (`.lrc`) and folder covers move along; empty folders are removed. Files with too few tags stay where they are |
+| Covers from Music.app | covers iTunes/Music.app kept in its artwork cache (`.itc`) → `cover.jpg` next to the songs (needs a *Library.xml* export, see below) |
+| Non-music | videos, comics/books (`.cbz`, `.cbr`, `.pdf`, `.epub`), iPhone apps (`.ipa`), ringtones (`.m4r`) and DRM songs (`.m4p`) → own top folders `Videos`, `Books & comics`, `Apps`, `Ringtones`, `Protected (DRM)` |
+| Organize folders | `Album artist/Album/01 Title.ext` (pattern editable; several discs → `1-01 Title`); compilations → `Compilations/Album`, audiobooks (`.m4b`, genre Audiobook) → `Audiobooks/Author/Book`, no album → `Artist/Unknown album`; lyrics (`.lrc`) and folder covers move along. Files with too few tags stay where they are |
+| Empty folders | folders with nothing (or only junk) in them are removed |
 | Missing covers | with *Find missing covers online* on: afterwards, look up covers |
 
 Nothing is deleted: removed files go to the restorable trash (**Duplicates** page, *Empty trash* deletes for real),
 renames and tag changes can be undone under **Bulk changes & undo**. Everything happens on your computer.
+**iTunes / Music.app folders** are recognised (library database, artwork cache). A warning asks whether you still
+use Music.app with the folder; while that's ticked, everything that moves or trashes songs is greyed out (Music.app
+would show them as missing). Music.app's own files are never touched. Moving away from Music.app: first
+*File → Library → Export Library…* into the folder, then scan — that brings its playlists and covers over.
 A playlist file that contains most of the library (an export, not a real playlist) is shown but not ticked.
 
 **How messy is my library?** `uv run python scripts/library_report.py /path/to/Music` prints a read-only summary

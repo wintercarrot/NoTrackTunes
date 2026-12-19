@@ -11,8 +11,13 @@ Steps (each can be switched off, every item can be skipped):
               .m3u8 files into a "Playlists" folder, the old files → trash
   tags        local fixes only: album artist for albums that lack it, track numbers / artist + title from
               file names of untagged files, stray spaces
-  organize    files → <Album artist>/<Album>/<Disc-><Track> <Title>.ext (lyrics + folder covers move along),
-              empty folders are removed afterwards
+  music_app   (not a step) an iTunes / Music.app library is recognised; while the user still uses it,
+              everything that moves or trashes songs is switched off (Music.app would lose them)
+  itunes_covers  covers from Music.app's artwork cache (.itc) → cover.jpg (needs a Library.xml export)
+  kinds       non-music to their own top folders: Ringtones, Videos, Books & comics, Apps, Protected (DRM)
+  organize    files → <Album artist>/<Album>/<Disc-><Track> <Title>.ext (lyrics + folder covers move along);
+              compilations → Compilations/<Album>, audiobooks → Audiobooks/<Author>/<Book>
+  empty       empty folders (or ones with only junk in them) are removed
   covers      albums without a cover → the cover finder (only with the "covers online" feature)
 
 Nothing is deleted: removed files go to the restorable trash (Duplicates page), renames and tag changes
@@ -28,6 +33,7 @@ import time
 import uuid
 from pathlib import Path
 
+from . import itunes
 from .db import Database
 from .matching import guess_artist_title, norm, quality_key
 from .playlist_io import (PLAYLIST_EXTENSIONS, ImportError_, Matcher, export_m3u, is_itunes, parse,
@@ -42,6 +48,23 @@ _NUM_PREFIX = re.compile(r"^\s*(?:(\d)[-.])?(\d{1,3})(?:\s*[-._)]\s*|\s+)(.+)$")
 _SPACES = re.compile(r"\s{2,}")
 _COPY_SUFFIX = re.compile(r"\s*(\(\d+\)|-\s*copy|- kopie|copy|kopie|\[\d+\])\s*$", re.I)
 DEFAULT_PATTERN = "{albumartist}/{album}/{track:02} {title}"
+# Non-music: kind → (top folder, extensions)
+KINDS = {
+    "ringtones": ("Ringtones", {".m4r"}),
+    "videos": ("Videos", {".mp4", ".m4v", ".mov", ".mkv", ".avi", ".wmv", ".webm"}),
+    "books": ("Books & comics", {".cbz", ".cbr", ".cb7", ".epub", ".pdf", ".mobi", ".azw3", ".ibooks"}),
+    "apps": ("Apps", {".ipa", ".apk"}),
+    "drm": ("Protected (DRM)", {".m4p", ".m4v_drm", ".aax", ".aa"}),
+}
+# Folder names that only say what kind something is (iTunes Media's own layout): not kept below the new top folder.
+_CONTAINERS = {"itunes", "itunes media", "music", "movies", "tv shows", "books", "mobile applications", "tones",
+               "ringtones", "home videos", "music videos", "audiobooks", "podcasts", "media.localized", "music media",
+               "downloads", "itunes music"}
+_AUDIOBOOK_GENRES = {"audiobook", "audiobooks", "horbuch", "horbucher", "spokenword", "speech", "hoerbuch"}
+_VARIOUS = {"variousartists", "various", "va", "compilations", "compilation", "diverse", "verschiedene",
+            "verschiedeneinterpreten"}
+# Steps that move or trash songs: off while Music.app still uses the folder.
+MUSIC_APP_UNSAFE = ("broken", "duplicates", "kinds", "organize")
 
 
 class Cleanup:
@@ -103,15 +126,48 @@ class Cleanup:
         from .bulk import render
         render(pattern, {})  # validates the pattern before the long work
         plan: dict = {"pattern": pattern, "junk": [], "broken": [], "duplicates": [], "playlists": [], "tags": [],
-                      "organize": [], "organize_skipped": 0, "covers": {}, "other_files": {}, "_pl": {}}
+                      "organize": [], "organize_skipped": 0, "covers": {}, "other_files": {}, "_pl": {},
+                      "kinds": [], "empty": [], "itunes_covers": [], "unsafe_with_music_app": list(MUSIC_APP_UNSAFE)}
         n = 0
         playlist_files: list[Path] = []
+        itc_files: list[Path] = []
+        mp4s: list[Path] = []
         other: dict[str, int] = {}
+        markers: dict[str, int] = {}
+        music_dirs: set[str] = set()
+        kind_of = {e: k for k, (_, exts) in KINDS.items() for e in exts}
         for root, d, dirnames, filenames in self._walk():
+            rel_parts = d.relative_to(root).parts
             for f in filenames:
                 p = d / f
                 low = f.lower()
                 if p.is_symlink():
+                    continue
+                why = itunes.is_music_app_marker(rel_parts, f)
+                if why:
+                    markers[why] = markers.get(why, 0) + 1
+                    music_dirs.add(rel_parts[0] if rel_parts else ".")
+                    if low.endswith((".itc", ".itc2")):
+                        itc_files.append(p)
+                    if low.endswith(".xml") and "library" in low:
+                        playlist_files.append(p)
+                    n += 1
+                    continue      # Music.app's own files are never touched
+                ext = p.suffix.lower()
+                if ext == ".mp4" and not low.startswith("._"):
+                    mp4s.append(p)          # audio or video: decided below, from the bitrate
+                    n += 1
+                    continue
+                if ext in kind_of and not low.startswith("._"):
+                    k = kind_of[ext]
+                    top = root / KINDS[k][0]
+                    if not p.is_relative_to(top):
+                        parent = [x for x in rel_parts if x.lower() not in _CONTAINERS][-1:]
+                        new = top.joinpath(*parent, f)
+                        if not new.exists():
+                            plan["kinds"].append({"id": f"k{len(plan['kinds'])}", "kind": k, "rel": self._rel(p),
+                                                  "new_rel": self._rel(new), "_old": str(p), "_new": str(new), "size": _size(p)})
+                    n += 1
                     continue
                 if low in JUNK_NAMES or low.startswith("._") or low.endswith(JUNK_SUFFIXES):
                     plan["junk"].append({"id": f"j{len(plan['junk'])}", "rel": self._rel(p), "_path": str(p),
@@ -126,6 +182,9 @@ class Cleanup:
         from .scanner import AUDIO_EXTENSIONS
         plan["other_files"] = dict(sorted(((k, v) for k, v in other.items() if k not in AUDIO_EXTENSIONS),
                                           key=lambda kv: -kv[1])[:30])
+        plan["music_app"] = {"found": bool(markers.get("library database") or markers.get("artwork cache")),
+                             "markers": markers, "folders": sorted(music_dirs)[:10]}
+        plan["empty"] = self._plan_empty()
 
         # unreadable files (from the last library scan)
         rows = self.db.execute("SELECT value FROM kv WHERE key = 'scan_errors'")
@@ -154,6 +213,24 @@ class Cleanup:
             "SELECT id, path, title, artist, album, albumartist, genre, year, track_no, disc_no, format, duration, size "
             "FROM tracks")]
         gone = set(loser_of)
+        # .mp4 is audio or video. Video (≥ 1.5 Mbit/s, or not readable as audio) → Videos, not into album folders.
+        by_path = {t["path"]: t for t in tracks}
+        for p in mp4s:
+            t = by_path.get(str(p))
+            video = t is None or (t["duration"] and (t["size"] or 0) * 8 / t["duration"] > 1_500_000)
+            if not video:
+                continue
+            top = next(r for r in self.roots if p.is_relative_to(r)) / KINDS["videos"][0]
+            if p.is_relative_to(top):
+                continue
+            rel_parts = p.parent.relative_to(top.parent).parts
+            new = top.joinpath(*[x for x in rel_parts if x.lower() not in _CONTAINERS][-1:], p.name)
+            if t is not None:
+                gone.add(t["id"])
+            if not new.exists():
+                plan["kinds"].append({"id": f"k{len(plan['kinds'])}", "kind": "videos", "rel": self._rel(p),
+                                      "new_rel": self._rel(new), "_old": str(p), "_new": str(new), "size": _size(p),
+                                      "track_id": t["id"] if t else None})
         fixes = self._plan_tags([t for t in tracks if t["id"] not in gone]) if self.tagging is not None else []
         plan["tags"] = fixes
         plan["tags_available"] = self.tagging is not None
@@ -163,6 +240,10 @@ class Cleanup:
         plan["organize"], plan["organize_skipped"] = self._plan_organize(
             [t for t in tracks if t["id"] not in gone], fixed, pattern)
 
+        self.status["progress"] = "Reading Music.app's artwork cache…"
+        plan["itunes_covers"], plan["itunes_covers_info"] = self._plan_itunes_covers(
+            itc_files, [p for p in playlist_files if p.suffix.lower() == ".xml"], tracks)
+
         if self.covers is not None:
             try:
                 plan["covers"] = {"available": True, "missing": len(self.covers.missing())}
@@ -170,7 +251,8 @@ class Cleanup:
                 plan["covers"] = {"available": True, "missing": 0}
         else:
             plan["covers"] = {"available": False, "missing": 0}
-        plan["summary"] = {k: len(plan[k]) for k in ("junk", "broken", "duplicates", "playlists", "tags", "organize")}
+        plan["summary"] = {k: len(plan[k]) for k in ("junk", "broken", "duplicates", "playlists", "tags", "organize",
+                                                      "kinds", "empty", "itunes_covers")}
         self._plan = plan
         self.status = {"state": "ready", "scanned_at": time.time()}
 
@@ -180,6 +262,64 @@ class Cleanup:
         except OSError:
             return False
         return any(rp.is_relative_to(r) for r in self.roots)
+
+    # ---- empty folders (or only junk inside)
+    def _plan_empty(self) -> list[dict]:
+        out = []
+        for root in self.roots:
+            content: dict[Path, bool] = {}
+            for dirpath, dirnames, filenames in os.walk(root, topdown=False, followlinks=False):
+                d = Path(dirpath)
+                if any(part.lower() in _SKIP_DIRS for part in d.relative_to(root).parts):
+                    content[d] = True
+                    continue
+                has = any(not (f.lower() in JUNK_NAMES or f.lower().startswith("._")) for f in filenames) or \
+                    any(content.get(d / x, True) for x in dirnames)
+                content[d] = has
+                if not has and d != root:
+                    out.append({"id": f"e{len(out)}", "rel": self._rel(d), "_path": str(d)})
+        # Only the outermost folder of an empty tree is listed (removing it removes the rest).
+        paths = {o["_path"] for o in out}
+        return [o for o in out if str(Path(o["_path"]).parent) not in paths][:20000]
+
+    # ---- covers from Music.app's artwork cache
+    def _plan_itunes_covers(self, itc_files: list[Path], xml_files: list[Path], tracks: list[dict]):
+        from . import artwork
+        info = {"itc_files": len(itc_files), "library_xml": False}
+        if not itc_files:
+            return [], info
+        pid_path: dict[str, str] = {}
+        for x in xml_files:
+            try:
+                if x.stat().st_size <= 300 * 1024 * 1024:
+                    pid_path.update(itunes.persistent_ids(x.read_bytes()))
+            except OSError:
+                continue
+        info["library_xml"] = bool(pid_path)
+        if not pid_path:
+            return [], info
+        m = Matcher(self.db, self.roots)
+        path_of = {t["id"]: t["path"] for t in tracks}
+        by_folder: dict[str, Path] = {}
+        for itc in itc_files:
+            ids = itunes.itc_ids(itc)
+            loc = pid_path.get(ids[1]) if ids else None
+            tid = m.match({"path": loc}) if loc else None
+            if tid is None or tid not in path_of:
+                continue
+            folder = str(Path(path_of[tid]).parent)
+            if folder in by_folder:
+                continue
+            fp = Path(folder)
+            if any((fp / f"{n}{e}").exists() for n in artwork.FOLDER_NAMES for e in artwork.FOLDER_EXTS):
+                continue
+            if artwork.get(Path(path_of[tid])) is not None:   # the song has its own cover already
+                continue
+            by_folder[folder] = itc
+        out = [{"id": f"c{i}", "rel": self._rel(f), "_folder": f, "_itc": str(itc)}
+               for i, (f, itc) in enumerate(sorted(by_folder.items()))]
+        info["matched"] = len(out)
+        return out, info
 
     # ---- playlists
     def _plan_playlists(self, files: list[Path], loser_of: dict[int, int], store: dict) -> list[dict]:
@@ -295,6 +435,13 @@ class Cleanup:
         for t in tracks:
             if (t["disc_no"] or 1) > 1:
                 multi_disc[(t["albumartist"] or t["artist"], t["album"])] = True
+        # Compilations: tagged "Various Artists", or one album folder with songs by 3+ artists and no album artist.
+        artists_in: dict[tuple, set] = {}
+        for t in tracks:
+            if t["album"] and not t["albumartist"]:
+                artists_in.setdefault((t["album"], str(Path(t["path"]).parent)), set()).add(norm(t["artist"]))
+        comp = {k for k, a in artists_in.items() if len(a) >= 3}
+        default_like = pattern.startswith("{albumartist}/")
         out, skipped, taken = [], 0, set()
         existing = {t["path"].lower() for t in tracks}
         for t in tracks:
@@ -302,12 +449,22 @@ class Cleanup:
             for f, (_, new) in fixes.get(t["id"], {}).items():
                 col = {"tracknumber": "track_no", "discnumber": "disc_no"}.get(f, f)
                 t[col] = int(new) if col in ("track_no", "disc_no") and str(new).isdigit() else new
+            if default_like:
+                if _key(t["albumartist"]) in _VARIOUS or (t["album"], str(Path(t["path"]).parent)) in comp:
+                    t["albumartist"] = "Compilations"
             old = Path(t["path"])
             root = next((r for r in self.roots if old.is_relative_to(r)), None)
             if root is None or not t["artist"] and not t["albumartist"] or t["title"] == old.stem[:512] and not t["artist"]:
                 skipped += 1   # not enough tags to know where it belongs
                 continue
             pat = pattern
+            book = Path(t["path"]).suffix.lower() == ".m4b" or _key(t.get("genre")) in _AUDIOBOOK_GENRES
+            if book:
+                pat = "Audiobooks/" + pattern
+                if not t["album"]:
+                    t["album"] = t["title"]
+                if t["albumartist"] == "Compilations":
+                    t["albumartist"] = None
             if multi_disc.get((t["albumartist"] or t["artist"], t["album"])) and "{disc" not in pattern:
                 pat = pattern.replace("{track:02}", "{disc}-{track:02}")
             new = root / (render(pat, t) + old.suffix.lower())
@@ -329,8 +486,11 @@ class Cleanup:
         plan = self._plan or {}
         skip = set(choices.get("skip") or [])
         on = {k: bool(v) for k, v in (choices.get("steps") or {}).items()}
+        if choices.get("keep_music_app"):        # Music.app would lose these files: never, whatever the UI sent
+            for k in MUSIC_APP_UNSAFE:
+                on[k] = False
         res: dict = {"trashed": 0, "duplicates": 0, "playlists": 0, "tags": 0, "moved": 0, "empty_dirs": 0,
-                     "errors": [], "covers_started": False}
+                     "kinds": 0, "itunes_covers": 0, "errors": [], "covers_started": False}
         err = res["errors"]
 
         def step(name):
@@ -395,6 +555,34 @@ class Cleanup:
                 if i % 50 == 0:
                     step(f"Fixing tags… {i}/{len(plan['tags'])}")
 
+        # 4b. covers from Music.app's artwork cache (before organize, so they move along with the songs)
+        if on.get("itunes_covers", True) and plan.get("itunes_covers"):
+            step("Saving covers from Music.app's artwork cache…")
+            from .bulk import save_cover
+            for c in plan["itunes_covers"]:
+                if c["id"] in skip:
+                    continue
+                try:
+                    img = itunes.itc_image(Path(c["_itc"]).read_bytes())
+                    folder = Path(c["_folder"])
+                    if img and folder.is_dir() and not any(
+                            (folder / f"cover{e}").exists() for e in (".jpg", ".jpeg", ".png")):
+                        save_cover(folder, img)
+                        res["itunes_covers"] += 1
+                except (OSError, ValueError) as e:
+                    err.append(f"Cover for {c['rel']}: {e}")
+
+        # 4c. non-music to their own folders
+        if on.get("kinds", True) and plan.get("kinds"):
+            step("Moving videos, books, apps and ringtones to their own folders…")
+            moves = [{"id": k.get("track_id"), "old": k["_old"], "new": k["_new"]} for k in plan["kinds"]
+                     if k["id"] not in skip and Path(k["_old"]).exists()]
+            if moves:
+                r = self.renamer.apply_moves(moves)
+                res["kinds"] = r["moved"]
+                res["kinds_batch"] = r["batch"]
+                err += [f"{e.get('old', '')}: {e['error']}" for e in r["errors"]]
+
         # 5. organize (planned again now: tags and duplicates have changed)
         if on.get("organize", True):
             step("Organizing folders…")
@@ -416,10 +604,14 @@ class Cleanup:
             except OSError as e:
                 err.append(f"Playlist file {name}: {e}")
 
-        # 6. empty folders
-        if on.get("organize", True) or on.get("junk", True):
+        # 6. empty folders: the planned ones (junk inside already went to the trash), and ones organizing emptied
+        if on.get("empty", True):
             step("Removing empty folders…")
-            res["empty_dirs"] = self._remove_empty_dirs()
+            for e in plan.get("empty", []):
+                if e["id"] not in skip:
+                    res["empty_dirs"] += _rmtree_empty(Path(e["_path"]))
+            if on.get("organize", True):
+                res["empty_dirs"] += self._remove_empty_dirs()
 
         # 7. covers
         if on.get("covers", False) and self.covers is not None:
@@ -510,6 +702,26 @@ class Cleanup:
                 except OSError:
                     pass
         return n
+
+
+def _key(s) -> str:
+    import unicodedata
+    s = unicodedata.normalize("NFKD", str(s or "")).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "", s)
+
+
+def _rmtree_empty(d: Path) -> int:
+    """Remove d and everything below it, if nothing is in there but folders (bottom up; stops at any file)."""
+    n = 0
+    if not d.is_dir() or d.is_symlink():
+        return 0
+    for dirpath, _dirs, _files in os.walk(d, topdown=False, followlinks=False):
+        try:
+            os.rmdir(dirpath)
+            n += 1
+        except OSError:
+            pass
+    return n
 
 
 def _size(p: Path) -> int:

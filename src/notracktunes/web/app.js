@@ -731,7 +731,10 @@ const CLEAN_STEPS = [
   ["duplicates", "Duplicates", "The best copy stays (lossless, then bitrate, then tags). Playlists, queue, play counts and ratings move over to it."],
   ["playlists", "Playlists", "All playlist files (M3U, M3U8, PLS, WPL, ZPL, ASX, XSPF, iTunes Library.xml) become NoTrackTunes playlists. The same playlist in several files is merged into one, without repeats."],
   ["tags", "Tags", "Album artist where it's missing, track number / artist / title from the file name of untagged files, stray spaces. Local only."],
-  ["organize", "Organize folders", "Moves files into one folder per album. Lyrics and folder covers move along, empty folders are removed."],
+  ["itunes_covers", "Covers from Music.app", "Album covers that Music.app/iTunes kept in its own artwork cache (.itc files) are saved as cover.jpg next to the songs."],
+  ["kinds", "Non-music to its own folders", "Videos, comics and books, iPhone apps (.ipa), ringtones and DRM-protected songs (.m4p, only Apple can play them) each go to their own top folder: Videos, Books & comics, Apps, Ringtones, Protected (DRM)."],
+  ["organize", "Organize folders", "Moves songs into one folder per album (Album artist/Album). Compilations go to Compilations/Album, audiobooks to Audiobooks/Author/Book, songs without an album to Artist/Unknown album. Lyrics and folder covers move along."],
+  ["empty", "Empty folders", "Folders with nothing in them (or only junk files) are removed."],
   ["covers", "Missing covers", "Afterwards, look up missing album covers online."],
 ];
 let cleanPoll = null;
@@ -770,6 +773,8 @@ async function showCleanup() {
         el("li", {}, T(`${r.trashed} files moved to the trash`)), el("li", {}, T(`${r.duplicates} duplicates removed`)),
         el("li", {}, T(`${r.playlists} playlists imported or merged`)), el("li", {}, T(`${r.tags} songs with fixed tags`)),
         el("li", {}, T(`${r.moved} files moved into album folders`)), el("li", {}, T(`${r.empty_dirs} empty folders removed`)),
+        el("li", {}, T(`${r.kinds ?? 0} videos, books, apps and ringtones moved to their own folders`)),
+        el("li", {}, T(`${r.itunes_covers ?? 0} covers saved from Music.app's artwork cache`)),
         ...(r.covers_started ? [el("li", {}, "Cover search started in the background.")] : [])),
       ...(r.errors.length ? [el("details", {}, el("summary", {}, T(`${r.errors.length} problems`)), el("ul", { class: "health" }, ...r.errors.map((e) => el("li", {}, e))))] : []),
       el("div", { class: "row" }, el("button", { onclick: () => show("duplicates") }, "Open trash"),
@@ -779,7 +784,26 @@ async function showCleanup() {
   box.append(scanSec);
   if (st.state !== "ready") return;
   const plan = st.plan, skip = new Set(), steps = {};
-  const opts = { write_playlists: false, trash_playlist_files: false };
+  const opts = { write_playlists: false, trash_playlist_files: false, keep_music_app: !!plan.music_app?.found };
+  const unsafe = new Set(plan.unsafe_with_music_app || []), stepBoxes = {};
+  const syncMusicApp = () => {
+    for (const k of unsafe) {
+      const b = stepBoxes[k]; if (!b) continue;
+      b.box.disabled = opts.keep_music_app || !b.count;
+      if (opts.keep_music_app) { b.box.checked = false; steps[k] = false; } else if (b.count) { b.box.checked = true; steps[k] = true; }
+      b.sec.classList.toggle("greyed", opts.keep_music_app);
+    }
+  };
+  if (plan.music_app?.found) {
+    const keep = el("input", { type: "checkbox", checked: "" });
+    keep.addEventListener("change", () => { opts.keep_music_app = keep.checked; syncMusicApp(); });
+    box.append(el("section", { class: "card-sec warn-box" },
+      el("h4", {}, "⚠️ This is (or was) an iTunes / Music.app library"),
+      el("p", {}, "Music.app keeps its own list of where every song is. If songs are moved, renamed or put in the trash, Music.app shows them as missing (“!”) and loses their play counts and playlists there."),
+      el("label", { class: "toggle-line big" }, keep, " ", "I still use Music.app / iTunes with this folder"),
+      el("p", { class: "hint" }, "While this is ticked, everything that moves or trashes songs is greyed out. Music.app's own files (its library database, the artwork cache) are never touched either way."),
+      el("p", { class: "hint" }, "Moving away from Music.app? First, in Music.app: File → Library → Export Library… and save the file into this folder, then scan again. That brings over all its playlists and lets the cleanup use its covers.")));
+  }
   const itemList = (key, items, label) => {
     const LIMIT = 300;
     const rows = items.slice(0, LIMIT).map((it) => {
@@ -799,12 +823,21 @@ async function showCleanup() {
     playlists: (p) => `${p.name}: ${p.songs} songs${p.missing ? `, ${p.missing} not in the library` : ""}${p.merged > 1 ? ` · merged from ${p.merged} files` : ""}${p.into_existing ? " · added to your playlist of that name" : ""}${p.whole_library ? " · contains most of your library (probably an export) — not ticked" : ""} (${p.sources.join(", ")})`,
     tags: (f) => `${f.rel}: ` + Object.entries(f.changes).map(([k, [a, b]]) => `${FIELD_LABELS[k] ?? k} ${a ?? "—"} → ${b}`).join("; "),
     organize: (o) => `${o.old_rel} → ${o.new_rel}`,
+    kinds: (k) => `${k.rel} → ${k.new_rel}`,
+    empty: (e) => e.rel,
+    itunes_covers: (c) => c.rel,
   };
   for (const [key, name, desc] of CLEAN_STEPS) {
     const items = key === "covers" ? null : plan[key];
     if (key === "tags" && !plan.tags_available) continue;
     if (key === "covers" && !plan.covers.available) {
       box.append(el("section", { class: "card-sec" }, el("h4", {}, name), el("p", { class: "hint" }, "Turn on “Find missing covers online” in Settings → Features to look up covers too.")));
+      continue;
+    }
+    if (key === "itunes_covers" && !items.length) {
+      const inf = plan.itunes_covers_info || {};
+      if (inf.itc_files && !inf.library_xml) box.append(el("section", { class: "card-sec" }, el("h4", {}, name),
+        el("p", { class: "hint" }, T(`Music.app's artwork cache has ${inf.itc_files} covers, but they can only be matched to songs with a library export: in Music.app, File → Library → Export Library…, save it into this folder, then scan again.`))));
       continue;
     }
     const count = key === "covers" ? plan.covers.missing : items.length;
@@ -814,6 +847,7 @@ async function showCleanup() {
     const sec = el("section", { class: "card-sec" },
       el("h4", {}, el("label", { class: "toggle-line" }, on, " ", T(name), " ", el("span", { class: "hint" }, key === "covers" ? T(`${count} albums without a cover`) : String(count)))),
       el("p", { class: "hint" }, desc));
+    if (unsafe.has(key)) stepBoxes[key] = { box: on, sec, count };
     if (key === "organize" && plan.organize_skipped) sec.append(el("p", { class: "hint" }, T(`${plan.organize_skipped} songs stay where they are (not enough tags, or the name is taken).`)));
     if (key === "playlists" && count) {
       for (const [k, txt] of [["write_playlists", "Also save them as clean .m3u8 files in a “Playlists” folder"], ["trash_playlist_files", "Move the old playlist files to the trash"]]) {
@@ -824,6 +858,7 @@ async function showCleanup() {
     if (items?.length) sec.append(itemList(key, items, labels[key]));
     box.append(sec);
   }
+  syncMusicApp();
   const others = Object.entries(plan.other_files || {});
   if (others.length) box.append(el("section", { class: "card-sec" }, el("h4", {}, "Other files (left alone)"),
     el("p", { class: "hint" }, others.map(([e, n]) => `${e} ×${n}`).join(" · "))));

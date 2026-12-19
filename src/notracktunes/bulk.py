@@ -51,7 +51,8 @@ def render(pattern: str, t: dict) -> str:
         def sub(m):
             v = values.get(m.group(1))
             if v is None or v == "":
-                return "" if m.group(1) in ("track", "disc", "year") else "Unknown"
+                return "" if m.group(1) in ("track", "disc", "year") else {
+                    "album": "Unknown album", "artist": "Unknown artist", "albumartist": "Unknown artist"}.get(m.group(1), "Unknown")
             if m.group(2) and isinstance(v, int):
                 return f"{v:0{int(m.group(2))}d}"
             return str(v)

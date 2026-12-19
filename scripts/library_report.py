@@ -222,6 +222,9 @@ def main() -> int:
                 non_ascii += 1
             if re.search(r'[<>:"|?*\x00-\x1f]', fn) or fn != fn.strip() or fn.endswith("."):
                 odd_chars += 1; example("names Windows can't use", p)
+            if ext in {".itl", ".musicdb", ".itdb", ".itc", ".itc2"} or "album artwork" in str(d).lower():
+                kinds["Music.app / iTunes own files"] += 1
+                continue
             if ext in AUDIO:
                 kinds["audio"] += 1
                 audio.append(p)
@@ -335,8 +338,6 @@ def main() -> int:
                     aa = info["albumartist"] or info["artist"] or ""
                     album_folders[(norm(info["album"]), norm(aa))].add(p.parent)
                     album_artists[(norm(info["album"]), p.parent)].add(norm(info["artist"] or ""))
-                if info["title"] and norm(info["title"]) in (norm(p.stem), song_key(p.stem)):
-                    t["title = file name"] += 1
                 br = info["bitrate"]
                 if br and br < 160000 and p.suffix.lower() in (".mp3", ".m4a", ".aac", ".ogg", ".wma", ".opus"):
                     low_br += 1

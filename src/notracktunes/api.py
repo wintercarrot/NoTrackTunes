@@ -84,6 +84,7 @@ class CleanupApplyIn(BaseModel):
     skip: list[str] = Field(default=[], max_length=200000)
     write_playlists: bool = False
     trash_playlist_files: bool = False
+    keep_music_app: bool = False
 
 
 class PlaylistIn(BaseModel):

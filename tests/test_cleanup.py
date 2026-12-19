@@ -74,7 +74,7 @@ def test_cleanup_end_to_end(tmp_path):
 
     # tidy folders, nothing deleted (all in the trash), empty folders gone
     files = sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file() and ".notracktunes-trash" not in p.parts)
-    assert files == ["Art/Alb/01 One.wav", "Art/Alb/02 Two.wav", "Art/Unknown/03 Three.wav", "Playlists/Party.m3u8"], files
+    assert files == ["Art/Alb/01 One.wav", "Art/Alb/02 Two.wav", "Art/Unknown album/03 Three.wav", "Playlists/Party.m3u8"], files
     assert not (root / "misc").exists() and not (root / "old stuff").exists()
     trash = {t["relpath"] for t in c.get("/api/dedupe/trash").json()} if c.get("/api/dedupe/trash").status_code == 200 else set()
     assert len(list((root / ".notracktunes-trash").rglob("*.*"))) >= 7   # 3 junk, 1 broken, 1 dupe, 3 playlist files
@@ -157,3 +157,67 @@ def test_choose_cover_image_and_album_names(tmp_path):
     assert c.put("/api/albums/cover", params={"album": "Alb", "artist": "Art"}, content=png).json() == {"saved": "cover.png"}
     assert (root / "Art" / "Alb" / "cover.png").exists()
     assert c.get("/api/albums/cover", params={"album": "Alb"}).status_code == 200
+
+
+def test_music_app_kinds_compilations_audiobooks_empty_and_itc_covers(tmp_path):
+    import plistlib
+    from notracktunes import itunes
+    root = (tmp_path / "music").resolve()
+    media = root / "iTunes Media"
+    for i, art in enumerate(["A", "B", "C"]):
+        make_wav(media / "Music" / "Comp" / f"{i:02} s.wav", f"S{i}", art, "Hits", str(i + 1))
+    make_wav(media / "Music" / "Solo" / "x.wav", "X", "Solo", "Lone", "1")
+    (media / "Mobile Applications").mkdir(parents=True)
+    (media / "Mobile Applications" / "game.ipa").write_bytes(b"PK")
+    (media / "Tones").mkdir()
+    (media / "Tones" / "ring.m4r").write_bytes(b"\0")
+    (root / "iTunes Library.itl").write_bytes(b"hdfm")
+    (root / "old" / "deep" / "er").mkdir(parents=True)
+    (root / "old" / "deep" / ".DS_Store").write_bytes(b"\0")
+    # artwork cache + Library.xml mapping the persistent id to the Solo song
+    jpg = b"\xff\xd8\xff\xe0" + b"\0" * 200 + b"\xff\xd9"
+    itc = root / "Album Artwork" / "Cache" / "AAAABBBBCCCCDDDD" / "00" / "AAAABBBBCCCCDDDD-1111222233334444.itc"
+    itc.parent.mkdir(parents=True)
+    itc.write_bytes(struct_itc(jpg))
+    assert itunes.itc_image(itc.read_bytes()) == jpg
+    xml = {"Tracks": {"1": {"Track ID": 1, "Persistent ID": "1111222233334444", "Name": "X",
+                            "Location": (media / "Music" / "Solo" / "x.wav").as_uri()}}, "Playlists": []}
+    (root / "iTunes Music Library.xml").write_bytes(plistlib.dumps(xml, fmt=plistlib.FMT_XML))
+
+    db = Database(":memory:")
+    scan_library(db, (root,))
+    cfg = Config(library_paths=(root,), data_dir=tmp_path / "data", features=Features(watch_folders=False))
+    c = TestClient(create_app(cfg, db))
+    c.post("/api/library/cleanup/scan", json={})
+    plan = wait(c, "ready")["plan"]
+    assert plan["music_app"]["found"]
+    assert {k["new_rel"] for k in plan["kinds"]} == {"Apps/game.ipa", "Ringtones/ring.m4r"}
+    assert {o["new_rel"] for o in plan["organize"]} >= {"Compilations/Hits/01 S0.wav", "Solo/Lone/01 X.wav"}
+    assert [e["rel"] for e in plan["empty"]] == ["old"]
+    assert [x["rel"] for x in plan["itunes_covers"]] == ["iTunes Media/Music/Solo"]
+
+    # Still using Music.app: nothing moves, even if the steps are sent
+    c.post("/api/library/cleanup/apply", json={"steps": {"organize": True, "kinds": True, "empty": True,
+                                                         "itunes_covers": True}, "keep_music_app": True})
+    res = wait(c, "done")["result"]
+    assert res["moved"] == 0 and res["kinds"] == 0 and res["itunes_covers"] == 1 and res["empty_dirs"] == 3
+    assert (media / "Mobile Applications" / "game.ipa").exists()
+    assert (media / "Music" / "Solo" / "cover.jpg").read_bytes() == jpg
+    assert (root / "iTunes Library.itl").exists() and itc.exists()
+
+    # Moved away from Music.app: now it sorts
+    c.post("/api/library/cleanup/scan", json={})
+    wait(c, "ready")
+    c.post("/api/library/cleanup/apply", json={"steps": {"organize": True, "kinds": True, "duplicates": False}})
+    res = wait(c, "done")["result"]
+    assert res["kinds"] == 2 and (root / "Apps" / "game.ipa").exists()
+    assert (root / "Compilations" / "Hits" / "03 S2.wav").exists(), sorted(str(p.relative_to(root)) for p in root.rglob("*.wav"))
+    assert (root / "Solo" / "Lone" / "cover.jpg").exists()           # the saved cover moved along
+    assert (root / "iTunes Library.itl").exists() and itc.exists()   # Music.app's own files stay
+
+
+def struct_itc(img: bytes) -> bytes:
+    import struct
+    head = struct.pack(">I", 16) + b"itch" + b"\0" * 8
+    body = b"\0" * 20 + img
+    return head + struct.pack(">I", 8 + len(body)) + b"item" + body
