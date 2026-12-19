@@ -340,6 +340,7 @@ function sortTracks(tracks) {
     return colSort.dir * (typeof x === "number" ? x - y : coll.compare(String(x), String(y)));
   });
 }
+let renderToken = 0;
 function renderTracks(tracks, opts = {}) {
   if (!opts.queueView) tracks = sortTracks(tracks);
   state.list = tracks;
@@ -364,14 +365,14 @@ function renderTracks(tracks, opts = {}) {
   const playingId = state.queue[state.current]?.id;
   let lastClicked = -1;
   const boxes = [];
-  const rows = tracks.map((t, i) => {
-    const box = el("input", { type: "checkbox", title: "Select (Shift-click: a range)" });
-    boxes.push(box);
+  const makeRow = (t, i) => {
+    const box = el("input", { type: "checkbox", title: "Select (Shift-click: a range)", ...(state.selected.has(t.id) ? { checked: "" } : {}) });
+    boxes[i] = box;
     box.addEventListener("click", (e) => {
       e.stopPropagation();
       const on = box.checked;
       const [a, b] = e.shiftKey && lastClicked >= 0 ? [Math.min(lastClicked, i), Math.max(lastClicked, i)] : [i, i];
-      for (let k = a; k <= b; k++) { boxes[k].checked = on; on ? state.selected.add(tracks[k].id) : state.selected.delete(tracks[k].id); }
+      for (let k = a; k <= b; k++) { if (boxes[k]) boxes[k].checked = on; on ? state.selected.add(tracks[k].id) : state.selected.delete(tracks[k].id); }
       lastClicked = i; selectionBar(opts);
     });
     const tr = el("tr", { class: "track" + (t.id === playingId ? " playing" : "") },
@@ -385,12 +386,25 @@ function renderTracks(tracks, opts = {}) {
     );
     tr.addEventListener("dblclick", () => opts.queueView ? playIndex(i) : setQueue(tracks.map((x) => x.id), i, true));
     return tr;
-  });
+  };
+  // Long lists: the first rows right away, the rest in small batches, so the window (and the sidebar)
+  // stays responsive while thousands of songs are added. A newer list stops an older one's batches.
+  const FIRST = 150, BATCH = 400, token = ++renderToken;
+  const rows = tracks.slice(0, FIRST).map((t, i) => makeRow(t, i));
   const all = el("input", { type: "checkbox", title: "Select all" });
   all.addEventListener("change", () => {
-    boxes.forEach((b, k) => { b.checked = all.checked; all.checked ? state.selected.add(tracks[k].id) : state.selected.delete(tracks[k].id); });
+    tracks.forEach((t, k) => { if (boxes[k]) boxes[k].checked = all.checked; all.checked ? state.selected.add(t.id) : state.selected.delete(t.id); });
     selectionBar(opts);
   });
+  const tbody = el("tbody", {}, ...rows);
+  const more = (from) => {
+    if (token !== renderToken || from >= tracks.length) return;
+    const frag = document.createDocumentFragment();
+    for (let i = from; i < Math.min(from + BATCH, tracks.length); i++) frag.append(makeRow(tracks[i], i));
+    tbody.append(frag);
+    setTimeout(() => more(from + BATCH), 0);
+  };
+  setTimeout(() => more(FIRST), 0);
   content.replaceChildren(el("div", { id: "selbar", hidden: "" }), el("table", {},
     el("thead", {}, el("tr", {}, el("th", { class: "sel" }, all), ...[["track_no", "#"], ["title", "Title"], ["artist", "Artist"],
       ["album", "Album"], ["duration", "Time"], ["plays", "Plays"], ["rating", "Rating"]].map(([key, label]) => {
@@ -404,7 +418,7 @@ function renderTracks(tracks, opts = {}) {
       });
       return th;
     }), el("th", {}))),
-    el("tbody", {}, ...rows)),
+    tbody),
     el("div", { class: "list-foot" }, T(`${tracks.length} songs`) + " · " + fmtLong(tracks.reduce((a, t) => a + (t.duration || 0), 0))
       + (colSort.key && !opts.queueView ? " · " + T("sorted") : "")));
 }
@@ -2534,6 +2548,8 @@ async function boot() {
   try {
     await loadStats();
   } catch (e) { if (e.message === "auth") return; throw e; }
+  // The sidebar's lists first (and in parallel): a long queue shouldn't hold them up.
+  const sidebarLoaded = Promise.all([loadPlaylists(), loadSmart(), loadLinked()]).catch(() => {});
   const q = await api("/queue");
   state.queue = q.tracks; state.current = q.current;
   const t = state.queue[state.current];
@@ -2553,9 +2569,7 @@ async function boot() {
   $("#privacy").textContent = T(external.length
     ? `🌐 External features on: ${external.join(", ")}`
     : "🔒 Offline mode: no external connections");
-  await loadPlaylists();
-  loadSmart();
-  loadLinked();
+  await sidebarLoaded;
   const stats = await api("/library/stats");
   if (!stats.library_paths.length) {
     try { await api("/settings"); return showSettings("👋 Welcome! Choose your music folder to get started, then click “Save & apply”."); } catch {}
