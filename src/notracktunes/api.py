@@ -645,6 +645,30 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
         # and those requests can take the browser's few connections that playback needs.
         raise HTTPException(404, "No cover", headers={"Cache-Control": "private, max-age=300"})
 
+    @app.put("/api/albums/cover", dependencies=auth)
+    async def set_album_cover(request: Request, album: str, artist: str | None = None):
+        """Use your own image as the album's cover: saved as cover.jpg/png in the album's folder."""
+        from collections import Counter
+        from .bulk import save_cover
+        data = await request.body()
+        if not data or len(data) > artwork.MAX_BYTES:
+            raise HTTPException(413, "Image too large (or empty)")
+        sql = "SELECT path FROM tracks WHERE album = ?" + (" AND (albumartist = ? OR artist = ?)" if artist else "")
+        rows = db.execute(sql, (album, artist, artist) if artist else (album,))
+        if not rows:
+            raise HTTPException(404, "Unknown album")
+        folder = Path(Counter(str(Path(r["path"]).parent) for r in rows).most_common(1)[0][0])
+        rf = folder.resolve()
+        if not any(rf == Path(r).resolve() or Path(r).resolve() in rf.parents for r in roots):
+            raise HTTPException(403, "The album isn't inside a library folder")
+        try:
+            dest = await asyncio.to_thread(save_cover, folder, data)
+        except ValueError as e:
+            raise HTTPException(415, str(e)) from e
+        except OSError as e:
+            raise HTTPException(500, f"Could not save the cover: {e}") from e
+        return {"saved": dest.name}
+
     # ---- playlists ----------------------------------------------------------
     def _check_tracks(ids: list[int]) -> None:
         if not ids:

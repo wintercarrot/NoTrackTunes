@@ -203,17 +203,19 @@ class Cleanup:
                         missing.append({**it, "after_track": last})
                 if ids or missing:
                     parsed.append({"name": name, "file": p, "ids": ids, "missing": missing})
-        # Merge: same name (ignoring case/accents/"(1)"/"copy"), or ≥ 80 % of the smaller one's songs in common.
+        # Merge: same name (ignoring case/accents/"(1)"/"copy"), or nearly the same songs (≥ 90 % of both).
+        # Not "the small one is inside the big one": a playlist with the whole library would swallow all others.
         groups: list[list[dict]] = []
         for pl in sorted(parsed, key=lambda x: -len(x["ids"])):
             key = norm(pl["name"])
             for g in groups:
-                if norm(g[0]["name"]) == key or _overlap(g[0]["ids"], pl["ids"]) >= 0.8:
+                if norm(g[0]["name"]) == key or _overlap(g[0]["ids"], pl["ids"]) >= 0.9:
                     g.append(pl)
                     break
             else:
                 groups.append([pl])
         existing = {norm(r["name"]): r["id"] for r in self.db.execute("SELECT id, name FROM playlists")}
+        total = self.db.execute("SELECT COUNT(*) AS n FROM tracks")[0]["n"]
         out = []
         for g in groups:
             ids, seen = [], set()
@@ -227,13 +229,14 @@ class Cleanup:
                     k = (norm(it.get("artist")), norm(it.get("title")))
                     if k not in seen_m:
                         seen_m.add(k); miss.append(it)
-            name = min((pl["name"] for pl in g), key=len)
+            name = g[0]["name"]               # the biggest one's name (not the shortest: "m4a" beat "Party")
             pid = f"p{len(out)}"
             store[pid] = {"name": name, "ids": ids, "missing": miss, "files": sorted({str(pl["file"]) for pl in g}),
                           "existing": existing.get(norm(name))}
             out.append({"id": pid, "name": name, "songs": len(ids), "missing": len(miss),
                         "sources": sorted({self._rel(pl["file"]) for pl in g}),
-                        "merged": len(g), "into_existing": norm(name) in existing})
+                        "merged": len(g), "into_existing": norm(name) in existing,
+                        "whole_library": total > 200 and len(ids) >= 0.5 * total})
         return out
 
     # ---- tags (local only)
@@ -532,10 +535,11 @@ def _brief(t: dict) -> dict:
 
 
 def _overlap(a: list[int], b: list[int]) -> float:
+    """Share of songs in common, measured against the bigger playlist (so a subset doesn't count)."""
     sa, sb = set(a), set(b)
     if not sa or not sb:
         return 0.0
-    return len(sa & sb) / min(len(sa), len(sb))
+    return len(sa & sb) / max(len(sa), len(sb))
 
 
 def _clean_name(stem: str) -> str:

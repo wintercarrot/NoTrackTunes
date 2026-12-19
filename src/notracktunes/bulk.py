@@ -195,17 +195,20 @@ class CoverFinder:
         self._lock = threading.Lock()
 
     def missing(self, limit: int = 2000) -> list[dict]:
+        from collections import Counter
         from . import artwork
         albums: dict = {}
         for r in self.db.execute("SELECT album, COALESCE(albumartist, artist) AS artist, path FROM tracks "
-                                 "WHERE album IS NOT NULL"):
+                                 "WHERE album IS NOT NULL AND album != ''"):
             albums.setdefault((r["album"], r["artist"]), []).append(r["path"])
         out = []
         for (album, artist), paths in albums.items():
-            folders = {str(Path(p).parent) for p in paths}
-            if len(folders) != 1 or artwork.get(Path(paths[0])) is not None:
+            # Albums spread over several folders (CD1/CD2, or a messy library): the cover goes to the folder
+            # with most of its songs; any song with a cover counts as "has one".
+            if any(artwork.get(Path(p)) is not None for p in paths[:3]):
                 continue
-            out.append({"album": album, "artist": artist, "folder": folders.pop()})
+            folder = Counter(str(Path(p).parent) for p in paths).most_common(1)[0][0]
+            out.append({"album": album, "artist": artist, "folder": folder})
             if len(out) >= limit:
                 break
         return out
@@ -214,60 +217,123 @@ class CoverFinder:
         with self._lock:
             if self.status["running"]:
                 return self.status
-            self.status = {"running": True, "done": 0, "total": 0, "saved": 0, "results": []}
+            self.status = {"running": True, "done": 0, "total": 0, "saved": 0, "results": [], "started": time.time()}
         # Finding the albums without a cover reads every album's files: do that in the background too,
         # so the request (and the browser's few connections, needed for playback) isn't held up.
         threading.Thread(target=self._run, args=(albums,), name="covers", daemon=True).start()
         return self.status
 
+    def _search(self, album: str, artist: str | None) -> list[dict]:
+        """MusicBrainz releases for this album, best first. Tries the name as it is, then cleaned up
+        ("(Deluxe Edition)", "[2010]", "CD1", "Disc 2" removed), then without the artist."""
+        import urllib.parse
+        tries, seen = [], set()
+        for a in (album, _clean_album(album)):
+            for ar in ((artist, None) if artist and not _various(artist) else (None,)):
+                if a and (a, ar) not in seen:
+                    seen.add((a, ar)); tries.append((a, ar))
+        for a, ar in tries:
+            q = f'release:"{_q(a)}"' + (f' AND artist:"{_q(ar)}"' if ar else "")
+            data = self.mb._get("https://musicbrainz.org/ws/2/release/?fmt=json&limit=8&query=" + urllib.parse.quote(q))
+            good = []
+            for rel in data.get("releases") or []:
+                rid = rel.get("id")
+                if not isinstance(rid, str) or not re.fullmatch(r"[0-9a-f-]{36}", rid):
+                    continue
+                if _norm(rel.get("title")) not in (_norm(album), _norm(_clean_album(album))) and int(rel.get("score") or 0) < 95:
+                    continue
+                if artist and not ar and not _various(artist):   # searched without the artist: it must still fit
+                    names = " ".join(c.get("name", "") if isinstance(c, dict) else "" for c in rel.get("artist-credit") or [])
+                    if _norm(artist) not in _norm(names) and _norm(names) not in _norm(artist):
+                        continue
+                rg = (rel.get("release-group") or {}).get("id")
+                good.append({"id": rid, "rg": rg if isinstance(rg, str) and re.fullmatch(r"[0-9a-f-]{36}", rg) else None})
+            if good:
+                return good
+        return []
+
     def _run(self, albums: list[dict] | None) -> None:
         from .net import NetError, fetch_bytes
         from . import artwork
         try:
-            todo = self.missing()
+            todo = self.missing(limit=100000)
         except Exception:
             todo = []
         if albums:
             want = {(a.get("album"), a.get("artist")) for a in albums}
-            todo = [a for a in todo if (a["album"], a["artist"]) in want]
+            todo = [a for a in todo if (a["album"], a["artist"]) in want] or [
+                a for a in todo if a["album"] in {w[0] for w in want}]
         self.status["total"] = len(todo)
         for a in todo:
-            result = {"album": a["album"], "artist": a["artist"], "status": "not found"}
+            result = {"album": a["album"], "artist": a["artist"], "status": "not found on MusicBrainz"}
             try:
-                q = f'release:"{_q(a["album"])}"' + (f' AND artist:"{_q(a["artist"])}"' if a["artist"] else "")
-                import urllib.parse
-                data = self.mb._get("https://musicbrainz.org/ws/2/release/?fmt=json&limit=5&query="
-                                    + urllib.parse.quote(q))
-                for rel in (data.get("releases") or [])[:5]:
-                    rid = rel.get("id")
-                    if not isinstance(rid, str) or not re.fullmatch(r"[0-9a-f-]{36}", rid) or int(rel.get("score") or 0) < 85:
-                        continue
+                found = self._search(a["album"], a["artist"])
+                if found:
+                    result["status"] = "found on MusicBrainz, but no cover image there"
+                img = None
+                urls = [f"https://coverartarchive.org/release/{r['id']}/front-500" for r in found[:4]] + \
+                       list(dict.fromkeys(f"https://coverartarchive.org/release-group/{r['rg']}/front-500" for r in found if r["rg"]))[:2]
+                for url in urls:
                     try:
-                        img, _ = fetch_bytes(f"https://coverartarchive.org/release/{rid}/front-500",
-                                             service="Cover Art Archive", max_bytes=artwork.MAX_BYTES)
+                        data, _ = fetch_bytes(url, service="Cover Art Archive", max_bytes=artwork.MAX_BYTES)
                     except NetError:
                         continue
-                    if artwork.sniff(img) not in ("image/jpeg", "image/png"):
-                        continue
+                    if artwork.sniff(data) in ("image/jpeg", "image/png"):
+                        img = data
+                        break
+                if img is not None:
                     folder = Path(a["folder"])
-                    dest = folder / ("cover.jpg" if artwork.sniff(img) == "image/jpeg" else "cover.png")
-                    if not any((folder / f"{n}{e}").exists() for n in artwork.FOLDER_NAMES for e in artwork.FOLDER_EXTS):
-                        tmp = dest.with_suffix(".part")
-                        tmp.write_bytes(img)
-                        os.replace(tmp, dest)
+                    if any((folder / f"{n}{e}").exists() for n in artwork.FOLDER_NAMES for e in artwork.FOLDER_EXTS):
+                        result["status"] = "already had a cover file"
+                    else:
+                        save_cover(folder, img)
                         result["status"] = "saved"
                         self.status["saved"] += 1
-                    else:
-                        result["status"] = "already had a cover file"
-                    break
             except Exception as e:  # network/MusicBrainz errors: report and go on
                 result["status"] = f"error: {str(e)[:120]}"
-            self.status["results"] = (self.status["results"] + [result])[-200:]
+            self.status["results"] = (self.status["results"] + [result])[-500:]
             self.status["done"] += 1
         artwork.clear()
         self.status["running"] = False
         if self.on_saved:
             self.on_saved()
+
+
+def save_cover(folder: Path, img: bytes) -> Path:
+    """Write an image as cover.jpg / cover.png in the album folder (atomically)."""
+    from . import artwork
+    kind = artwork.sniff(img)
+    if kind not in ("image/jpeg", "image/png"):
+        raise ValueError("Only JPEG and PNG images can be used as covers")
+    dest = folder / ("cover.jpg" if kind == "image/jpeg" else "cover.png")
+    for e in artwork.FOLDER_EXTS:          # replace an older cover.* so the new one is the one shown
+        old = folder / f"cover{e}"
+        if old.exists() and old != dest:
+            old.unlink()
+    tmp = dest.with_suffix(".part")
+    tmp.write_bytes(img)
+    os.replace(tmp, dest)
+    artwork.clear()
+    return dest
+
+
+_EDITION = re.compile(r"\s*[\(\[][^)\]]*(deluxe|edition|remaster|bonus|expanded|anniversary|version|disc|cd|\d{4})[^)\]]*[\)\]]", re.I)
+_DISC = re.compile(r"\s*[-–,:]?\s*(cd|disc|disk)\s*\d+\s*$", re.I)
+
+
+def _clean_album(s: str) -> str:
+    out = _DISC.sub("", _EDITION.sub("", s or "")).strip(" -–_")
+    return out or (s or "")
+
+
+def _norm(s) -> str:
+    import unicodedata
+    s = unicodedata.normalize("NFKD", str(s or "")).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "", s.replace("&", "and"))
+
+
+def _various(artist: str) -> bool:
+    return _norm(artist) in ("variousartists", "various", "va", "compilation", "soundtrack")
 
 
 def _q(s: str) -> str:

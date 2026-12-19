@@ -442,13 +442,18 @@ acts when you click **Apply** (every step can be switched off, every single item
 | Junk files | `.DS_Store`, `Thumbs.db`, `desktop.ini`, macOS `._` copies, unfinished downloads (`.part`, `.crdownload`, …) → trash |
 | Unreadable files | files that aren't readable audio → trash |
 | Duplicates | the same song several times, also in different formats: the best copy stays (lossless, then bitrate, then tags); playlists, queue, play counts and ratings move over to it; the others → trash |
-| Playlists | every playlist file in the library — **M3U, M3U8, PLS, WPL, ZPL, ASX, XSPF and iTunes/Music `Library.xml`** (all its playlists) — with absolute, relative, `file://` or Windows paths (`C:\Music\…`), even from another computer. The same playlist in several files or formats (same name, or mostly the same songs) becomes **one** playlist without repeats; songs that aren't in the library are remembered. Optional: save them as clean `.m3u8` files in a `Playlists` folder (relative paths), old files → trash |
+| Playlists | every playlist file in the library — **M3U, M3U8, PLS, WPL, ZPL, ASX, XSPF and iTunes/Music `Library.xml`** (all its playlists) — with absolute, relative, `file://` or Windows paths (`C:\Music\…`), even from another computer. The same playlist in several files or formats (same name, or ≥ 90 % the same songs) becomes **one** playlist without repeats; songs that aren't in the library are remembered. Optional: save them as clean `.m3u8` files in a `Playlists` folder (relative paths), old files → trash |
 | Tags | local only: album artist where an album lacks it, track number / artist / title from the file name of untagged files (`03 - Artist - Title.mp3`), stray spaces |
 | Organize folders | `Album artist/Album/01 Title.ext` (pattern editable; several discs → `1-01 Title`); lyrics (`.lrc`) and folder covers move along; empty folders are removed. Files with too few tags stay where they are |
 | Missing covers | with *Find missing covers online* on: afterwards, look up covers |
 
 Nothing is deleted: removed files go to the restorable trash (**Duplicates** page, *Empty trash* deletes for real),
 renames and tag changes can be undone under **Bulk changes & undo**. Everything happens on your computer.
+A playlist file that contains most of the library (an export, not a real playlist) is shown but not ticked.
+
+**How messy is my library?** `uv run python scripts/library_report.py /path/to/Music` prints a read-only summary
+(file types, structure, likely duplicates, playlist paths that work or not, covers, missing tags) with **no file names**,
+so it's safe to share. `--examples` adds a few example paths for you, `--json` gives machine-readable output.
 
 **Formats:** MP3, FLAC, Ogg/Opus, M4A/AAC/ALAC, WAV, AIFF, APE, WavPack, **WMA, Musepack, TTA, DSD (DSF/DFF), Speex**.
 Formats browsers and phones can't play (WMA, APE, WavPack, Musepack, TTA, DSD, AIFF) are converted to FLAC on the fly
@@ -464,7 +469,12 @@ original order (the queue keeps its order). The bar under the list shows how man
 
 Albums without a cover: **🖼 Find missing covers** on the Albums page, or **🖼 Find cover** on an album's page. It needs the
 feature *Find missing covers online* (asks MusicBrainz + Cover Art Archive, saves `cover.jpg` next to the songs). It runs in
-the background, so playback keeps going.
+the background, so playback keeps going, and lists per album what happened (saved / not found / no image there).
+It also tries the name without "(Deluxe Edition)", "[2010]", "CD1" and albums spread over several folders.
+**🖼 Choose cover image…** on an album's page uses a JPEG/PNG from your computer instead (no internet needed).
+
+Editing tags (song menu → *Edit tags / MusicBrainz…*, or select songs → *✎ Edit tags…*) needs the feature *Tagging*;
+without it, these items tell you where to turn it on.
 
 ## Search
 

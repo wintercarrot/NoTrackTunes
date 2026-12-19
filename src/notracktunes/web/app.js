@@ -238,7 +238,10 @@ function tileGrid(items) {
     ...items.map((i) => el("button", { class: "tile" + (i.round ? " round" : ""), onclick: i.onclick },
       ...(i.cover ? [coverImg(i.cover)] : []), el("span", { class: "tile-label" }, i.label), el("small", {}, i.sub ?? ""))));
 }
-const albumCover = (album, artist) => `/api/albums/cover?album=${encodeURIComponent(album)}${artist ? `&artist=${encodeURIComponent(artist)}` : ""}`;
+// COVER_V changes after covers were saved, so the browser doesn't keep showing its remembered "no cover".
+let COVER_V = Number(sessionStorage.getItem("cover-v") || 0);
+const bumpCovers = () => { COVER_V = Date.now(); sessionStorage.setItem("cover-v", String(COVER_V)); };
+const albumCover = (album, artist) => `/api/albums/cover?album=${encodeURIComponent(album)}${artist ? `&artist=${encodeURIComponent(artist)}` : ""}${COVER_V ? `&v=${COVER_V}` : ""}`;
 const albumTileData = (a) => ({
   label: a.album, sub: [a.artist, yearOf(a.year)].filter(Boolean).join(" · "), cover: albumCover(a.album, a.artist),
   onclick: () => show("album", { album: a.album, artist: a.artist }),
@@ -263,6 +266,18 @@ async function showAlbum(arg) {
   const findBtn = el("button", { hidden: "", title: "Look this album up on MusicBrainz and save its cover next to the songs",
     onclick: () => findCovers([{ album: arg.album, artist: arg.artist }]) }, "🖼 Find cover");
   heroCover.addEventListener("error", () => { findBtn.hidden = false; });
+  const pick = el("input", { type: "file", accept: "image/jpeg,image/png", hidden: "" });
+  pick.addEventListener("change", async () => {
+    const f = pick.files[0]; if (!f) return;
+    try {
+      const q = new URLSearchParams({ album: arg.album, ...(arg.artist ? { artist: arg.artist } : {}) });
+      const r = await fetch("/api/albums/cover?" + q, { method: "PUT", body: f, credentials: "same-origin", headers: { "Content-Type": f.type || "application/octet-stream" } });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+      bumpCovers(); show("album", arg);
+    } catch (err) { alert(T("Could not save the cover: ") + err.message); }
+  });
+  const chooseBtn = el("button", { title: "Use an image from this computer as the cover (saved as cover.jpg in the album folder)",
+    onclick: () => pick.click() }, "🖼 Choose cover image…");
   const head = el("div", { class: "hero" }, heroCover,
     el("div", { class: "hero-text" },
       el("small", {}, "Album"),
@@ -272,7 +287,7 @@ async function showAlbum(arg) {
       el("div", { class: "row" },
         el("button", { class: "primary", onclick: () => setQueue(ids, 0, true) }, "▶ Play"),
         el("button", { onclick: () => setQueue(shuffled(ids), 0, true) }, "🔀 Shuffle"),
-        ...(ids.length ? [radioButton("Radio", () => api(`/radio?track_id=${ids[0]}`))] : []), findBtn)));
+        ...(ids.length ? [radioButton("Radio", () => api(`/radio?track_id=${ids[0]}`))] : []), findBtn, chooseBtn, pick)));
   $("#content").prepend(head);
 }
 
@@ -391,7 +406,7 @@ function trackMenu(ev, track, index, opts) {
     item("Play next", () => { const ids = state.queue.map((t) => t.id); ids.splice(state.current + 1, 0, track.id); setQueue(ids, state.current); }),
     item("Add to queue", () => setQueue([...state.queue.map((t) => t.id), track.id], state.current)),
     ...(track.src ? [] : [item("📻 Start radio from this song", () => playRadio(() => api(`/radio?track_id=${track.id}`)))]),
-    ...(state.features.tagging ? [item("Edit tags / MusicBrainz…", () => openTagger(track))] : []),
+    item("Edit tags / MusicBrainz…", () => needTagging() && openTagger(track)),
     ...state.playlists.map((p) => item(`Add to “${p.name}”`, async () => { await api(`/playlists/${p.id}/tracks`, { method: "POST", body: { track_ids: [track.id] } }); loadPlaylists(); })),
     ...(opts.playlistId ? [item("Remove from playlist", async () => {
       const ids = state.list.map((t) => t.id); ids.splice(index, 1);
@@ -471,6 +486,15 @@ const FIELD_LABELS = {
   tracknumber: "Track #", discnumber: "Disc #", genre: "Genre", musicbrainz_trackid: "MB recording ID",
   musicbrainz_albumid: "MB release ID", musicbrainz_artistid: "MB artist ID",
 };
+
+// Tag editing is a feature switch (it writes to your files; searching asks musicbrainz.org). The menu
+// items are always there; without the feature they explain where to turn it on.
+function needTagging() {
+  if (state.features.tagging) return true;
+  if (confirm(T("Editing tags needs the feature “Tagging” (it writes to your music files; searching sends title, artist and album to musicbrainz.org, only when you click Search). Open Settings → Features to turn it on?")))
+    { localStorage.setItem("settings-tab", "features"); show("settings"); }
+  return false;
+}
 
 async function openTagger(track) {
   const card = $("#tagger-card");
@@ -759,18 +783,20 @@ async function showCleanup() {
   const itemList = (key, items, label) => {
     const LIMIT = 300;
     const rows = items.slice(0, LIMIT).map((it) => {
-      const c = el("input", { type: "checkbox", checked: "" });
+      const off = it.whole_library;   // a "playlist" with most of the library is usually an export, not a playlist
+      if (off) skip.add(it.id);
+      const c = el("input", { type: "checkbox", ...(off ? {} : { checked: "" }) });
       c.addEventListener("change", () => c.checked ? skip.delete(it.id) : skip.add(it.id));
       return el("li", {}, el("label", { class: "toggle-line" }, c, " ", label(it)));
     });
-    return el("details", {}, el("summary", {}, T(`Show ${items.length}`)), el("ul", { class: "health clean-list" }, ...rows,
+    return el("details", key === "playlists" ? { open: "" } : {}, el("summary", {}, T(`Show ${items.length}`)), el("ul", { class: "health clean-list" }, ...rows,
       ...(items.length > LIMIT ? [el("li", { class: "hint" }, T(`…and ${items.length - LIMIT} more (all included)`))] : [])));
   };
   const labels = {
     junk: (i) => `${i.rel} — ${i.reason}`,
     broken: (i) => `${i.rel} — ${i.error}`,
     duplicates: (g) => `${g.keep.rel} (${g.keep.format}${g.keep.kbps ? ", " + g.keep.kbps + " kbps" : ""}) stays · ` + g.remove.map((t) => `${t.rel} (${t.format}${t.kbps ? ", " + t.kbps + " kbps" : ""})`).join(", ") + " → trash",
-    playlists: (p) => `${p.name}: ${p.songs} songs${p.missing ? `, ${p.missing} not in the library` : ""}${p.merged > 1 ? ` · merged from ${p.merged} files` : ""}${p.into_existing ? " · added to your playlist of that name" : ""} (${p.sources.join(", ")})`,
+    playlists: (p) => `${p.name}: ${p.songs} songs${p.missing ? `, ${p.missing} not in the library` : ""}${p.merged > 1 ? ` · merged from ${p.merged} files` : ""}${p.into_existing ? " · added to your playlist of that name" : ""}${p.whole_library ? " · contains most of your library (probably an export) — not ticked" : ""} (${p.sources.join(", ")})`,
     tags: (f) => `${f.rel}: ` + Object.entries(f.changes).map(([k, [a, b]]) => `${FIELD_LABELS[k] ?? k} ${a ?? "—"} → ${b}`).join("; "),
     organize: (o) => `${o.old_rel} → ${o.new_rel}`,
   };
@@ -2074,7 +2100,7 @@ function selectionBar(opts) {
       if (!e.target.value) return;
       await api(`/playlists/${e.target.value}/tracks`, { method: "POST", body: { track_ids: ids() } }); loadPlaylists(); e.target.value = "";
     } }, el("option", { value: "" }, "Add to playlist…"), ...state.playlists.map((p) => el("option", { value: p.id }, p.name)))] : []),
-    ...(state.features.tagging ? [el("button", { onclick: () => openBulkEdit(ids()) }, "✎ Edit tags…")] : []),
+    el("button", { onclick: () => needTagging() && openBulkEdit(ids()) }, "✎ Edit tags…"),
     el("button", { onclick: () => openRename(ids()) }, "Rename files…"),
     el("button", { class: "small", onclick: () => show(state.view, state.viewArg) }, "✕"));
   void opts;
@@ -2184,14 +2210,24 @@ async function findCovers(albums) {
       { localStorage.setItem("settings-tab", "features"); show("settings"); }
     return;
   }
-  const close = dialog("Find missing covers", el("p", { class: "hint" }, "Looking up albums on MusicBrainz (about one per second). You can keep listening meanwhile."), el("p", { id: "cover-progress" }));
+  const close = dialog("Find missing covers", el("p", { class: "hint" }, "Looking up albums on MusicBrainz (about one per second). You can keep listening meanwhile."),
+    el("p", { id: "cover-progress" }), el("ul", { id: "cover-results", class: "health clean-list" }));
   await api("/library/covers/find", { method: "POST", body: albums ? { albums } : {} });
+  const icon = (st) => st === "saved" ? "✅" : st.startsWith("error") ? "⚠️" : st.startsWith("already") ? "•" : "✖";
   const poll = setInterval(async () => {
     const s = await api("/library/covers");
-    const p = $("#cover-progress");
+    const p = $("#cover-progress"), ul = $("#cover-results");
     if (!p) return clearInterval(poll);
     p.textContent = T(`${s.done} of ${s.total} albums checked · ${s.saved} covers saved`);
-    if (!s.running) { clearInterval(poll); p.append(el("br"), el("button", { onclick: () => { close(); show(state.view, state.viewArg); } }, "Done")); }
+    ul.replaceChildren(...[...(s.results || [])].reverse().slice(0, 200).map((r) =>
+      el("li", {}, `${icon(r.status)} ${r.album}${r.artist ? " — " + r.artist : ""}: `, el("span", { class: "hint" }, T(r.status)))));
+    if (!s.running) {
+      clearInterval(poll);
+      if (s.saved) bumpCovers();
+      if (!s.total) p.textContent = T(albums ? "This album already has a cover (in a song or as an image in its folder)." : "All albums already have a cover.");
+      else if (s.saved < s.total) p.append(el("br"), el("span", { class: "hint" }, "Not found? Check the album and artist name (Edit tags), or use “Choose cover image…” on the album page."));
+      p.append(el("br"), el("button", { onclick: () => { close(); show(state.view, state.viewArg); } }, "Done"));
+    }
   }, 1500);
 }
 

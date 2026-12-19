@@ -122,3 +122,38 @@ def test_unplayable_formats_are_streamed_as_flac(tmp_path):
     assert r.status_code == 200 and r.headers["content-type"] == "audio/flac" and r.content[:4] == b"fLaC"
     assert c.get(f"/api/tracks/{tid}/stream", headers={"Range": "bytes=0-3"}).status_code == 206   # seeking works
     assert (root / "song.aiff").is_file()   # the original is untouched
+
+
+def test_big_playlist_does_not_swallow_the_others(tmp_path):
+    root = (tmp_path / "music").resolve()
+    for i in range(6):
+        make_wav(root / "a" / f"s{i}.wav", f"S{i}", "Art", "Alb", str(i + 1))
+    (root / "m4a.m3u").write_text("".join(f"a/s{i}.wav\n" for i in range(6)))     # "everything" export
+    (root / "Party.m3u8").write_text("a/s0.wav\na/s1.wav\n")
+    (root / "Chill.m3u").write_text("a/s2.wav\na/s3.wav\na/s4.wav\n")
+    db = Database(":memory:")
+    scan_library(db, (root,))
+    cfg = Config(library_paths=(root,), data_dir=tmp_path / "data", features=Features(watch_folders=False))
+    c = TestClient(create_app(cfg, db))
+    c.post("/api/library/cleanup/scan", json={})
+    pls = {p["name"]: p for p in wait(c, "ready")["plan"]["playlists"]}
+    assert set(pls) == {"m4a", "Party", "Chill"}
+    assert pls["Party"]["songs"] == 2 and pls["Chill"]["songs"] == 3
+
+
+def test_choose_cover_image_and_album_names(tmp_path):
+    from notracktunes.bulk import _clean_album
+    assert _clean_album("Abbey Road (Remastered 2009)") == "Abbey Road"
+    assert _clean_album("The Wall CD1") == "The Wall"
+    root = (tmp_path / "music").resolve()
+    make_wav(root / "Art" / "Alb" / "01.wav", "One", "Art", "Alb", "1")
+    db = Database(":memory:")
+    scan_library(db, (root,))
+    c = TestClient(create_app(Config(library_paths=(root,), data_dir=tmp_path / "d",
+                                     features=Features(watch_folders=False)), db))
+    assert c.get("/api/albums/cover", params={"album": "Alb"}).status_code == 404
+    png = b"\x89PNG\r\n\x1a\n" + b"\0" * 64
+    assert c.put("/api/albums/cover", params={"album": "Alb", "artist": "Art"}, content=b"not an image").status_code == 415
+    assert c.put("/api/albums/cover", params={"album": "Alb", "artist": "Art"}, content=png).json() == {"saved": "cover.png"}
+    assert (root / "Art" / "Alb" / "cover.png").exists()
+    assert c.get("/api/albums/cover", params={"album": "Alb"}).status_code == 200
