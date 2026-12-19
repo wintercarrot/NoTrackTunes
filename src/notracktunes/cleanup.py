@@ -40,7 +40,7 @@ from .playlist_io import (PLAYLIST_EXTENSIONS, ImportError_, Matcher, export_m3u
                           parse_itunes)
 
 JUNK_NAMES = frozenset({".ds_store", "thumbs.db", "desktop.ini", "ehthumbs.db", ".directory", "albumart.ini"})
-JUNK_SUFFIXES = (".tmp", ".part", ".crdownload", ".partial", ".!qb", ".download")
+JUNK_SUFFIXES = (".tmp", ".part", ".crdownload", ".partial", ".!qb", ".download", ".ds_store")
 PLAYLIST_MAX_BYTES = 5 * 1024 * 1024
 TRASH_DIR = ".notracktunes-trash"
 _SKIP_DIRS = {TRASH_DIR, ".stfolder", ".stversions", ".git", "@eadir", "#recycle", "$recycle.bin"}
@@ -53,7 +53,7 @@ KINDS = {
     "ringtones": ("Ringtones", {".m4r"}),
     "videos": ("Videos", {".mp4", ".m4v", ".mov", ".mkv", ".avi", ".wmv", ".webm"}),
     "books": ("Books & comics", {".cbz", ".cbr", ".cb7", ".epub", ".pdf", ".mobi", ".azw3", ".ibooks"}),
-    "apps": ("Apps", {".ipa", ".apk"}),
+    "apps": ("Apps", {".ipa", ".apk", ".ipg"}),
     "drm": ("Protected (DRM)", {".m4p", ".m4v_drm", ".aax", ".aa"}),
 }
 # Folder names that only say what kind something is (iTunes Media's own layout): not kept below the new top folder.
@@ -169,11 +169,16 @@ class Cleanup:
                                                   "new_rel": self._rel(new), "_old": str(p), "_new": str(new), "size": _size(p)})
                     n += 1
                     continue
-                if low in JUNK_NAMES or low.startswith("._") or low.endswith(JUNK_SUFFIXES):
+                if _is_junk(low):
                     plan["junk"].append({"id": f"j{len(plan['junk'])}", "rel": self._rel(p), "_path": str(p),
                                          "size": _size(p), "reason": _junk_reason(low)})
                 elif p.suffix.lower() in PLAYLIST_EXTENSIONS or (low.endswith(".xml") and "library" in low):
                     playlist_files.append(p)
+                elif ext == ".lrc":
+                    stem = p.stem.lower()
+                    has_song = any(x.lower() != low and Path(x).stem.lower() == stem for x in filenames)
+                    key = ".lrc" if has_song else ".lrc (no song next to it)"
+                    other[key] = other.get(key, 0) + 1
                 else:
                     other[p.suffix.lower() or "(none)"] = other.get(p.suffix.lower() or "(none)", 0) + 1
                 n += 1
@@ -273,7 +278,7 @@ class Cleanup:
                 if any(part.lower() in _SKIP_DIRS for part in d.relative_to(root).parts):
                     content[d] = True
                     continue
-                has = any(not (f.lower() in JUNK_NAMES or f.lower().startswith("._")) for f in filenames) or \
+                has = any(not _is_junk(f.lower()) for f in filenames) or \
                     any(content.get(d / x, True) for x in dirnames)
                 content[d] = has
                 if not has and d != root:
@@ -731,9 +736,15 @@ def _size(p: Path) -> int:
         return 0
 
 
+def _is_junk(low: str) -> bool:
+    return low in JUNK_NAMES or low.startswith("._") or low.endswith(JUNK_SUFFIXES)
+
+
 def _junk_reason(low: str) -> str:
     if low.startswith("._"):
         return "macOS resource fork copy"
+    if low.endswith(".ds_store"):
+        return "system file (Finder)"
     if low.endswith(JUNK_SUFFIXES):
         return "unfinished download / temp file"
     return "system file (Finder / Windows Explorer)"

@@ -174,6 +174,7 @@ def test_music_app_kinds_compilations_audiobooks_empty_and_itc_covers(tmp_path):
     (root / "iTunes Library.itl").write_bytes(b"hdfm")
     (root / "old" / "deep" / "er").mkdir(parents=True)
     (root / "old" / "deep" / ".DS_Store").write_bytes(b"\0")
+    (root / "old" / "Folder.DS_Store").write_bytes(b"\0")
     # artwork cache + Library.xml mapping the persistent id to the Solo song
     jpg = b"\xff\xd8\xff\xe0" + b"\0" * 200 + b"\xff\xd9"
     itc = root / "Album Artwork" / "Cache" / "AAAABBBBCCCCDDDD" / "00" / "AAAABBBBCCCCDDDD-1111222233334444.itc"
@@ -194,6 +195,7 @@ def test_music_app_kinds_compilations_audiobooks_empty_and_itc_covers(tmp_path):
     assert {k["new_rel"] for k in plan["kinds"]} == {"Apps/game.ipa", "Ringtones/ring.m4r"}
     assert {o["new_rel"] for o in plan["organize"]} >= {"Compilations/Hits/01 S0.wav", "Solo/Lone/01 X.wav"}
     assert [e["rel"] for e in plan["empty"]] == ["old"]
+    assert "old/Folder.DS_Store" in {j["rel"] for j in plan["junk"]}
     assert [x["rel"] for x in plan["itunes_covers"]] == ["iTunes Media/Music/Solo"]
 
     # Still using Music.app: nothing moves, even if the steps are sent

@@ -241,7 +241,7 @@ def main() -> int:
             elif ext in IMAGE:
                 kinds["image"] += 1
                 dir_images.setdefault(d, set()).add(Path(low).stem)
-            elif low in JUNK_NAMES or low.startswith("._") or ext in JUNK_EXT:
+            elif low in JUNK_NAMES or low.startswith("._") or low.endswith(".ds_store") or ext in JUNK_EXT:
                 kinds["junk"] += 1; example("junk files", p)
             elif ext in {".lrc", ".txt", ".pdf", ".log", ".cue"}:
                 kinds["extras (lyrics, notes, booklets)"] += 1

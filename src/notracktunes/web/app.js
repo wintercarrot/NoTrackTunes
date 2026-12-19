@@ -737,6 +737,19 @@ const CLEAN_STEPS = [
   ["empty", "Empty folders", "Folders with nothing in them (or only junk files) are removed."],
   ["covers", "Missing covers", "Afterwards, look up missing album covers online."],
 ];
+// What the leftover file types are, so "left alone" doesn't look like something was missed.
+const OTHER_INFO = {
+  ".lrc": "lyrics; they move along with their songs",
+  ".lrc (no song next to it)": "lyrics whose song isn't in the same folder (moved or deleted); harmless",
+  ".strings": "text resources of an app or iTunes extra; harmless",
+  ".plist": "settings files (macOS, iTunes extras); harmless",
+  ".db": "a database (another app's; NoTrackTunes doesn't touch it)",
+  ".db-wal": "part of a database (another app's)", ".db-shm": "part of a database (another app's)",
+  ".dat": "data file of another app",
+  ".nfo": "release notes", ".sfv": "checksums", ".cue": "CD track list (cue sheet)", ".txt": "text", ".log": "rip log",
+  ".jpg": "image (other than cover.jpg)", ".jpeg": "image", ".png": "image", ".gif": "image",
+  "(none)": "files without an extension",
+};
 let cleanPoll = null;
 async function showCleanup() {
   $("#view-title").textContent = T("Library cleanup");
@@ -861,7 +874,8 @@ async function showCleanup() {
   syncMusicApp();
   const others = Object.entries(plan.other_files || {});
   if (others.length) box.append(el("section", { class: "card-sec" }, el("h4", {}, "Other files (left alone)"),
-    el("p", { class: "hint" }, others.map(([e, n]) => `${e} ×${n}`).join(" · "))));
+    el("ul", { class: "health" }, ...others.map(([e, n]) => el("li", {}, `${e} ×${n}`,
+      ...(OTHER_INFO[e] ? [el("span", { class: "hint" }, " — " + T(OTHER_INFO[e]))] : []))))));
   box.append(el("div", { class: "row" }, el("button", { class: "primary", onclick: async () => {
     const chosen = CLEAN_STEPS.filter(([k]) => steps[k]).map(([, n]) => T(n));
     if (!chosen.length) return alert(T("Nothing selected."));
