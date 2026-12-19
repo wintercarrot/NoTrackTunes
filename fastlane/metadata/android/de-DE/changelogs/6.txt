@@ -1,0 +1,1 @@
+Die Player-Leiste öffnet den großen Player auch für andere Geräte (Songtexte, Warteschlange). Tippst du einen Titel an, während ein anderes Gerät spielt, wirst du gefragt wo: dort oder zusätzlich auf dem Handy.

@@ -1,0 +1,1 @@
+The player bar opens the big player for other devices too (lyrics, queue). Tapping a song while another device plays asks where: there, or also on the phone.
