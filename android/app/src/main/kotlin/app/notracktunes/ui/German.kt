@@ -5,6 +5,7 @@ internal object German {
     val words: Map<String, String> = hashMapOf(
         "Play on another device" to "Auf anderem Gerät abspielen",
         "Tap a device to play there: what's playing moves along, and songs you tap play there. The buttons only control it." to "Tippe auf ein Gerät, um dort abzuspielen: Was gerade läuft, zieht mit um, und Titel, die du antippst, laufen dort. Die Tasten steuern es nur.",
+        "Volume" to "Lautstärke",
         "Phone speaker" to "Lautsprecher",
         "Headphones" to "Kopfhörer",
         "USB headset" to "USB-Headset",

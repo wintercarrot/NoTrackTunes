@@ -26,6 +26,17 @@ async function api(path, opts = {}) {
   return res.status === 204 ? null : res.json();
 }
 
+// Every matching song, page by page (the server sends at most 5000 per request).
+async function allTracks(params) {
+  const out = [];
+  for (;;) {
+    const p = new URLSearchParams(params); p.set("limit", "5000"); p.set("offset", String(out.length));
+    const page = await api("/tracks?" + p);
+    out.push(...page);
+    if (page.length < 5000 || out.length >= 200000) return out;
+  }
+}
+
 // ---------- which app shows this page ----------
 // The Mac app adds "NoTrackTunesMac" to its user agent, the Android app "NoTrackTunesApp";
 // the Windows/Linux window opens the page with ?shell=desktop.
@@ -185,7 +196,7 @@ async function show(view, arg = null) {
     if (arg?.artist) params.set("artist", arg.artist);
     if (arg?.album) params.set("album", arg.album);
     if (arg?.genre) params.set("genre", arg.genre);
-    const tracks = await api("/tracks?" + params);
+    const tracks = await allTracks(params);
     title.textContent = arg ? Object.values(arg).join(" — ") : (q ? `Results for “${q}”` : "All tracks");
     renderTracks(tracks);
     if (arg?.artist) actions.append(radioButton("Artist radio", () => api(`/radio?artist=${encodeURIComponent(arg.artist)}`)));
@@ -253,7 +264,7 @@ const fmtLong = (s) => { const m = Math.round((s || 0) / 60); return m >= 60 ? `
 // Album page: big cover, title, artist, Play / Shuffle, the songs in album order.
 async function showAlbum(arg) {
   const params = new URLSearchParams({ album: arg.album });
-  let tracks = await api("/tracks?" + params);
+  let tracks = await allTracks(params);
   if (arg.artist) {
     const mine = tracks.filter((t) => (t.albumartist || t.artist) === arg.artist);
     if (mine.length) tracks = mine;
@@ -293,7 +304,7 @@ async function showAlbum(arg) {
 
 // Artist page: Play / Shuffle / radio, the albums as covers, then all songs.
 async function showArtist(name) {
-  const [albums, tracks] = await Promise.all([api(`/albums?artist=${encodeURIComponent(name)}`), api(`/tracks?artist=${encodeURIComponent(name)}`)]);
+  const [albums, tracks] = await Promise.all([api(`/albums?artist=${encodeURIComponent(name)}`), allTracks({ artist: name })]);
   $("#view-title").textContent = MUSIC_LOOK ? "" : name;
   renderTracks(tracks, { noActions: true });
   const ids = tracks.map((t) => t.id);
@@ -1187,7 +1198,7 @@ async function showSettings(banner) {
       el("section", {}, el("h4", {}, "Music folders"),
         el("div", { class: "hint" }, "One folder per line. NoTrackTunes only reads these (except when you use tagging, downloads or the duplicate trash)."),
         el("label", {}, "Folders", lockNote("library_paths")), libs),
-      playbackSection(), lookSection()]],
+      playbackSection(), lookSection(), sidebarSection()]],
     features: ["Features", [el("section", {}, el("h4", {}, "Features"),
       el("div", { class: "hint" }, "Everything is off by default. With all of these off, NoTrackTunes makes no internet connections at all."),
       ...toggles)]],
@@ -1243,6 +1254,86 @@ function lookSection() {
   swatches.append(pick);
   return el("section", {}, el("h4", {}, `Look (${HERE})`), el("label", {}, "Layout"), sel, el("label", {}, "Theme"), theme,
     el("label", {}, "Colour"), swatches, el("label", {}, "Language"), lang);
+}
+
+// ---------- customizable sidebar (stored per browser / app: localStorage "sidebar") ----------
+// { items: [[key, group]] in order (group: "library" | "tools" | "hidden"), sections: [[key, shown]] in order }
+const SIDE_SECTIONS = [["tools", "Tools"], ["playlists", "Playlists"], ["smart", "Smart playlists"], ["linked", "Linked devices"]];
+const sideKey = (b) => b.dataset.view || b.dataset.item;
+function sideButtons() {
+  return [...document.querySelectorAll("#nav-library > button, #nav-tools > button")].filter(sideKey);
+}
+function sideLayout() {
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem("sidebar") || "{}"); } catch {}
+  const now = sideButtons().map((b) => [sideKey(b), b.parentElement.id === "nav-tools" ? "tools" : "library"]);
+  const known = new Map(now);
+  // saved order first (only keys that still exist), then new items in their default place
+  const items = (saved.items || []).filter(([k]) => known.has(k));
+  for (const it of now) if (!items.some(([k]) => k === it[0])) items.push(it);
+  const secs = (saved.sections || []).filter(([k]) => SIDE_SECTIONS.some(([x]) => x === k));
+  for (const [k] of SIDE_SECTIONS) if (!secs.some(([x]) => x === k)) secs.push([k, true]);
+  return { items, sections: secs };
+}
+const SIDE_DEFAULT = new Map();   // key → default group, remembered before anything moves
+function applySidebar(layout = sideLayout()) {
+  const by = new Map(sideButtons().map((b) => [sideKey(b), b]));
+  if (!SIDE_DEFAULT.size) for (const b of by.values()) SIDE_DEFAULT.set(sideKey(b), b.parentElement.id);
+  for (const [k, g] of layout.items) {
+    const b = by.get(k); if (!b) continue;
+    b.classList.toggle("user-hidden", g === "hidden");
+    (g === "tools" ? $("#nav-tools") : g === "library" ? $("#nav-library") : $("#" + SIDE_DEFAULT.get(k))).append(b);
+  }
+  const footer = $("#sidebar .sidebar-footer");
+  for (const [k, shown] of layout.sections) {
+    const sec = document.querySelector(`#sidebar .side-sec[data-sec="${k}"]`); if (!sec) continue;
+    sec.classList.toggle("user-hidden", !shown);
+    footer.before(sec);
+  }
+}
+function saveSidebar(layout) { localStorage.setItem("sidebar", JSON.stringify(layout)); applySidebar(layout); }
+
+function sidebarSection() {
+  const box = el("div");
+  const render = () => {
+    const L = sideLayout(), by = new Map(sideButtons().map((b) => [sideKey(b), b]));
+    let dragFrom = null;
+    const row = (list, i, label, control) => {
+      const move = (d) => { const j = i + d; if (j < 0 || j >= list.length) return; [list[i], list[j]] = [list[j], list[i]]; saveSidebar(L); render(); };
+      const r = el("li", { class: "side-row", draggable: "true" }, el("span", { class: "grip", "aria-hidden": "true" }, "⠿"), el("span", { class: "side-name" }, label), control,
+        el("button", { class: "small", title: "Move up", onclick: () => move(-1) }, "↑"), el("button", { class: "small", title: "Move down", onclick: () => move(1) }, "↓"));
+      r.addEventListener("dragstart", (e) => { dragFrom = [list, i]; e.dataTransfer.effectAllowed = "move"; r.classList.add("dragging"); });
+      r.addEventListener("dragend", () => r.classList.remove("dragging"));
+      r.addEventListener("dragover", (e) => { if (dragFrom?.[0] === list) { e.preventDefault(); r.classList.add("drop"); } });
+      r.addEventListener("dragleave", () => r.classList.remove("drop"));
+      r.addEventListener("drop", (e) => {
+        e.preventDefault(); r.classList.remove("drop");
+        if (!dragFrom || dragFrom[0] !== list) return;
+        const [it] = list.splice(dragFrom[1], 1); list.splice(i, 0, it); saveSidebar(L); render();
+      });
+      return r;
+    };
+    const items = L.items.map(([k, g], i) => {
+      const b = by.get(k);
+      const sel = el("select", {}, ...[["library", "Library"], ["tools", "Tools"], ["hidden", "Hidden"]]
+        .map(([v, l]) => el("option", { value: v, ...(g === v ? { selected: "" } : {}) }, l)));
+      sel.addEventListener("change", () => { L.items[i][1] = sel.value; saveSidebar(L); render(); });
+      const label = el("span", {}, (b?.textContent || k).trim(), ...(b?.hidden ? [el("small", {}, "(only shown when its feature is on)")] : []));
+      return row(L.items, i, label, sel);
+    });
+    const secs = L.sections.map(([k, shown], i) => {
+      const c = el("input", { type: "checkbox", ...(shown ? { checked: "" } : {}), title: "Show" });
+      c.addEventListener("change", () => { L.sections[i][1] = c.checked; saveSidebar(L); });
+      return row(L.sections, i, SIDE_SECTIONS.find(([x]) => x === k)[1], c);
+    });
+    box.replaceChildren(
+      el("label", {}, "Items"), el("ul", { class: "side-edit" }, ...items),
+      el("label", {}, "Sections"), el("ul", { class: "side-edit" }, ...secs),
+      el("div", { class: "row" }, el("button", { onclick: () => { localStorage.removeItem("sidebar"); location.reload(); } }, "Reset sidebar")));
+  };
+  render();
+  return el("section", { id: "sidebar-edit" }, el("h4", {}, `Sidebar (${HERE})`),
+    el("div", { class: "hint" }, "Hide what you don't use, move items between Library and Tools, and change the order: drag the rows or use ↑ ↓. Right-click the sidebar to get here quickly."), box);
 }
 
 // Per-browser playback options (stored in this browser only).
@@ -2033,7 +2124,26 @@ document.addEventListener("keydown", (e) => {
   if (e.target.matches("input, textarea")) return;
   if (e.code === "Space") { e.preventDefault(); live.target ? sendCmd("toggle") : togglePlay(); }
   if (e.key === "/" && !$("#search").hidden) { e.preventDefault(); $("#search").focus(); }
+  // Volume: ⌘/Ctrl + ↑/↓ (like iTunes), or + / −. Works for the device you're controlling too.
+  const up = (e.metaKey || e.ctrlKey) && e.key === "ArrowUp" || e.key === "+" || e.key === "=";
+  const down = (e.metaKey || e.ctrlKey) && e.key === "ArrowDown" || e.key === "-";
+  if (up || down) { e.preventDefault(); stepVolume(up ? 0.05 : -0.05); }
+  if ((e.metaKey || e.ctrlKey) && e.key === "ArrowRight") { e.preventDefault(); live.target ? sendCmd("next") : next(); }
+  if ((e.metaKey || e.ctrlKey) && e.key === "ArrowLeft") { e.preventDefault(); live.target ? sendCmd("prev") : prev(); }
 });
+let toastTimer;
+function toast(text) {
+  let t = $("#toast");
+  if (!t) { t = el("div", { id: "toast", role: "status" }); document.body.append(t); }
+  t.textContent = text; t.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, 1200);
+}
+function stepVolume(d) {
+  const v = Math.max(0, Math.min(1, Number($("#volume").value) + d));
+  $("#volume").value = v;
+  if (live.target) sendCmd("volume", { volume: v }); else setUserVolume(v);
+  toast(T(`Volume ${Math.round(v * 100)} %`));
+}
 
 // ---------- misc ----------
 // "Tools" group: remember open/closed; open it when one of its views is shown.
@@ -2403,6 +2513,19 @@ async function showPodcasts(arg) {
     pods.length ? (rows.length ? el("div", {}, ...rows) : el("p", { class: "empty" }, "No episodes.")) :
       el("p", { class: "empty" }, "No podcasts yet. Paste a podcast's feed (RSS) link above, or import an OPML file exported from your current podcast app. Feeds are checked every 6 hours."))));
 }
+
+applySidebar();
+$("#sidebar").addEventListener("contextmenu", (e) => {
+  if (e.target.closest("#playlists, #smartlists, #linkedlist")) return;   // those have their own menus
+  e.preventDefault(); document.querySelector(".menu")?.remove();
+  const menu = el("div", { class: "menu" }, el("button", { onclick: async () => {
+    menu.remove(); localStorage.setItem("settings-tab", "general"); await show("settings");
+    $("#sidebar-edit")?.scrollIntoView({ behavior: "smooth" });
+  } }, "Customize sidebar…"));
+  menu.style.left = e.clientX + "px"; menu.style.top = e.clientY + "px";
+  document.body.append(menu);
+  setTimeout(() => document.addEventListener("click", () => menu.remove(), { once: true }));
+});
 
 async function boot() {
   const status = await fetch("/api/status").then((r) => r.json());

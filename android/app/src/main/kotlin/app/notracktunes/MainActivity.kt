@@ -62,6 +62,21 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Volume keys change the volume of the device you're controlling (otherwise: the phone's, as usual). */
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent?): Boolean {
+        if (keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP || keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN) {
+            val v = vm.stepRemoteVolume(keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP)
+            if (v != null) {
+                volumeToast?.cancel()
+                volumeToast = android.widget.Toast.makeText(this, app.notracktunes.ui.tr("Volume") + " ${(v * 100).toInt()} %",
+                    android.widget.Toast.LENGTH_SHORT).also { it.show() }
+                return true
+            }
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+    private var volumeToast: android.widget.Toast? = null
+
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         handlePairLink(intent)

@@ -289,3 +289,17 @@ th.sortable:hover, th.sorted { color: var(--text); }
 .warn-box { border: 2px solid #e0a020; border-radius: 10px; padding: 12px 16px; background: color-mix(in srgb, #e0a020 10%, transparent); }
 .toggle-line.big { font-size: 15px; font-weight: 600; }
 .card-sec.greyed { opacity: .45; }
+#toast { position: fixed; left: 50%; top: 40%; transform: translateX(-50%); background: rgba(0,0,0,.75); color: #fff;
+  padding: 10px 18px; border-radius: 10px; font-size: 15px; z-index: 1000; pointer-events: none; }
+#toast[hidden] { display: none; }
+#sidebar .user-hidden { display: none !important; }
+.side-edit { list-style: none; padding: 0; margin: 4px 0 12px; max-width: 560px; }
+.side-row { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 6px; cursor: grab; }
+.side-row:hover { background: color-mix(in srgb, currentColor 6%, transparent); }
+.side-row.dragging { opacity: .4; }
+.side-row.drop { outline: 2px dashed var(--accent, #4fb38a); }
+.side-row .side-name { flex: 1; }
+.side-row .grip { opacity: .5; }
+.side-row select { width: auto; flex: 0 0 auto; margin: 0; }
+.side-row .side-name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.side-row .side-name small { opacity: .6; margin-left: 6px; }

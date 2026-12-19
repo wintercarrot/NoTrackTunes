@@ -28,7 +28,7 @@
   <aside id="sidebar">
     <h1>NoTrackTunes</h1>
     <h3>Library</h3>
-    <nav>
+    <nav id="nav-library">
       <button data-view="recent">🕘 Recently added</button>
       <button data-view="artists">🎤 Artists</button>
       <button data-view="albums">💿 Albums</button>
@@ -41,23 +41,29 @@
       <button data-view="recs" id="nav-recs" hidden>For you</button>
       <button data-view="insights">Insights</button>
     </nav>
-    <details id="tools"><summary>Tools</summary>
-      <nav>
+    <details id="tools" class="side-sec" data-sec="tools"><summary>Tools</summary>
+      <nav id="nav-tools">
         <button data-view="downloads" id="nav-downloads" hidden>Downloads</button>
         <button data-view="cleanup">🧹 Library cleanup</button>
         <button data-view="duplicates">Duplicates</button>
         <button data-view="taghistory" id="nav-taghistory" hidden>Tag history</button>
         <button data-view="changes">Bulk changes &amp; undo</button>
         <button data-view="sync" id="nav-sync" hidden>Sync</button>
-        <button id="scan">Rescan library</button>
+        <button id="scan" data-item="scan">Rescan library</button>
         </nav>
     </details>
+    <div class="side-sec" data-sec="playlists">
     <h3>Playlists <span><button id="import-playlist" class="small" title="Import a playlist (Spotify CSV, M3U, YouTube…)">⤓</button> <button id="new-playlist" class="small" title="New playlist">+</button></span></h3>
     <nav id="playlists"></nav>
+    </div>
+    <div class="side-sec" data-sec="smart">
     <h3>Smart playlists <button id="new-smart" class="small" title="New smart playlist">+</button></h3>
     <nav id="smartlists"></nav>
+    </div>
+    <div class="side-sec" data-sec="linked">
     <h3 id="linked-head" hidden>Linked devices</h3>
     <nav id="linkedlist"></nav>
+    </div>
     <div class="sidebar-footer">
       <button data-view="settings" id="nav-settings">⚙ Settings</button>
       <p id="stats"></p>

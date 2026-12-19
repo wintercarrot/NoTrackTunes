@@ -113,7 +113,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         serverOnline = true
         accessRevoked = false
         if (app.outbox.pending > 0) app.outbox.schedule()
-        tracks = a.tracks(query)
+        tracks = if (query.isBlank()) a.allTracks() else a.tracks(query)
         albums = a.albums()
         playlists = a.playlists()
         smartLists = try { a.smartPlaylists() } catch (_: ApiException) { emptyList() }  // older servers
@@ -450,5 +450,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun remoteLoad(target: String, queueIndex: Int) = app.live.command(target, "load", position = 0.0, queueIndex = queueIndex)
     fun refreshQueue() = viewModelScope.launch { try { serverQueue = api()?.queue() } catch (_: ApiException) {} }
     fun remoteVolume(target: String, volume: Float) = app.live.command(target, "volume", volume = volume.toDouble())
+
+    private var keyVolume: Pair<String, Double>? = null
+    private var keyVolumeAt = 0L
+    /** Volume keys while another device is the target: change that device's volume. false = not handled. */
+    fun stepRemoteVolume(up: Boolean): Double? {
+        val t = target ?: return null
+        if (localOnly) return null
+        val p = app.live.players.value.firstOrNull { it.id == t } ?: return null
+        val reported = p.state.volume ?: return null
+        // Quick presses build on the last value sent (the device's report may not be back yet).
+        val now = System.currentTimeMillis()
+        val base = keyVolume?.takeIf { it.first == t && now - keyVolumeAt < 2000 }?.second ?: reported
+        val v = (base + if (up) 0.05 else -0.05).coerceIn(0.0, 1.0)
+        keyVolume = t to v; keyVolumeAt = now
+        app.live.command(t, "volume", volume = v)
+        return v
+    }
     fun transfer(source: String, target: String) = app.live.transfer(source, target)
 }
