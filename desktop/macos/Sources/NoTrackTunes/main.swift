@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     var nowPlayingTimer: Timer?
 
     func applicationDidFinishLaunching(_ note: Notification) {
+        if offerMoveToApplications() { return }
         buildMenu()
         buildWindow()
         buildStatusItem()
@@ -34,8 +35,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         nowPlayingTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in self?.updateNowPlaying() }
     }
 
+    /// Started straight from Downloads / the zip, macOS runs a hidden temporary copy ("App Translocation")
+    /// that can disappear while the app runs (it crashes then). Offer to copy it into Applications and restart
+    /// from there. true = we're relaunching, don't start anything here.
+    func offerMoveToApplications() -> Bool {
+        let here = URL(fileURLWithPath: Bundle.main.bundlePath)
+        let path = here.path
+        let translocated = path.contains("/AppTranslocation/")
+        let inApps = path.hasPrefix("/Applications/") || path.hasPrefix(NSHomeDirectory() + "/Applications/")
+        if inApps || !(translocated || path.contains("/Downloads/")) { return false }
+        if UserDefaults.standard.bool(forKey: "dontAskMoveToApplications") { return false }
+        let alert = NSAlert()
+        alert.messageText = "Move NoTrackTunes to Applications?"
+        alert.informativeText = "NoTrackTunes is running from your downloads. macOS runs such apps from a temporary copy that can vanish while it plays (the app then quits unexpectedly). Moving it to Applications fixes that. An older NoTrackTunes there goes to the Bin."
+        alert.addButton(withTitle: "Move to Applications")
+        alert.addButton(withTitle: "Not Now")
+        alert.showsSuppressionButton = true
+        alert.suppressionButton?.title = "Don't ask again"
+        NSApp.activate(ignoringOtherApps: true)
+        let answer = alert.runModal()
+        if alert.suppressionButton?.state == .on { UserDefaults.standard.set(true, forKey: "dontAskMoveToApplications") }
+        guard answer == .alertFirstButtonReturn else { return false }
+        let fm = FileManager.default
+        var dir = URL(fileURLWithPath: "/Applications")
+        if !fm.isWritableFile(atPath: dir.path) {
+            dir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Applications")
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        let dest = dir.appendingPathComponent("NoTrackTunes.app")
+        do {
+            if fm.fileExists(atPath: dest.path) {
+                // Quit a copy that's running from there, then put it in the Bin (recoverable).
+                for app in NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
+                    where app.bundleURL?.standardizedFileURL == dest.standardizedFileURL { app.terminate() }
+                try fm.trashItem(at: dest, resultingItemURL: nil)
+            }
+            try fm.copyItem(at: here, to: dest)
+            let x = Process()
+            x.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
+            x.arguments = ["-dr", "com.apple.quarantine", dest.path]   // argv, no shell
+            try? x.run(); x.waitUntilExit()
+        } catch {
+            showMessage("Couldn't move NoTrackTunes", error.localizedDescription + "\n\nDrag NoTrackTunes.app into Applications yourself.")
+            return false
+        }
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: dest, configuration: cfg) { _, _ in
+            DispatchQueue.main.async { NSApp.terminate(nil) }
+        }
+        return true
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        window.makeKeyAndOrderFront(nil); return true
+        window?.makeKeyAndOrderFront(nil); return true
     }
     // Closing the window keeps the music playing (like other music apps); Quit stops everything.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

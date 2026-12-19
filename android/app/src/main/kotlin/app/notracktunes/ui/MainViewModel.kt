@@ -361,10 +361,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Play a list: update the shared server queue (so other devices see it) and play natively. */
     /** Play a list: here, or on the device picked in Devices (Spotify-style "play on …"). */
-    fun play(player: PlayerConnection, list: List<Track>, index: Int) {
+    /** A song was tapped while another device is playing and none is picked: ask where (see PlayWhereDialog). */
+    class PendingPlay(val list: List<Track>, val index: Int, val deviceId: String, val deviceName: String)
+    var pendingPlay by mutableStateOf<PendingPlay?>(null)
+    private val prefs get() = app.getSharedPreferences("playback", android.content.Context.MODE_PRIVATE)
+    /** "ask" (default), "there" (play on the device that's playing), "here" (start a second stream on the phone). */
+    var tapWhere: String
+        get() = prefs.getString("tap_where", "ask") ?: "ask"
+        set(v) { prefs.edit().putString("tap_where", v).apply() }
+
+    /** Another device that is playing while the phone isn't (what the mini player shows without a picked target). */
+    private fun watching(player: PlayerConnection): app.notracktunes.data.LivePlayer? {
+        if (target != null || player.isPlaying || localOnly) return null
+        val me = app.live.me.value
+        return app.live.players.value.firstOrNull { it.id != me && !it.state.paused && it.state.title != null }
+    }
+
+    fun play(player: PlayerConnection, list: List<Track>, index: Int, where: String? = null) {
         if (list.isEmpty()) return
+        val w = watching(player)
+        if (w != null && list.all { it.localUri == null }) {
+            when (where ?: tapWhere) {
+                "there" -> target = w.id
+                "here" -> {}
+                else -> { pendingPlay = PendingPlay(list, index, w.id, w.name); return }
+            }
+        }
         radioOn = false
         val remote = target?.takeIf { t -> !localOnly && app.live.players.value.any { it.id == t } }
+        if (remote != null && list.any { it.localUri != null }) {
+            android.widget.Toast.makeText(app, tr("This song is only on the phone, so it plays here."), android.widget.Toast.LENGTH_LONG).show()
+        }
         if (remote != null && list.all { it.localUri == null }) {
             viewModelScope.launch {
                 try {

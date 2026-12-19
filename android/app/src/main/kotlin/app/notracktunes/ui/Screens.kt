@@ -213,6 +213,7 @@ fun MainScreen(vm: MainViewModel, player: PlayerConnection, settings: ServerSett
         runCatching { ctx.contentResolver.registerContentObserver(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true, obs) }
         onDispose { ctx.contentResolver.unregisterContentObserver(obs) }
     }
+    vm.pendingPlay?.let { PlayWhereDialog(vm, player, it) }
     vm.tool?.let { t -> ToolScreen(vm, t, player) { vm.tool = null }; return }
     if (fullPlayer) {
         BackHandler { fullPlayer = false }
@@ -319,7 +320,7 @@ fun MiniPlayer(vm: MainViewModel, player: PlayerConnection, onOpen: () -> Unit, 
                 if (st.duration > 0) (pos / st.duration).toFloat() else 0f
             } else if (player.duration > 0) player.position.toFloat() / player.duration else 0f
             LinearProgressIndicator(progress = { frac.coerceIn(0f, 1f) }, Modifier.fillMaxWidth().height(2.dp))
-            Row(Modifier.fillMaxWidth().clickable(onClick = if (remote != null) onDevices else onOpen).padding(start = 12.dp, end = 12.dp, top = 8.dp),
+            Row(Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(start = 12.dp, end = 12.dp, top = 8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 if (remote != null) Cover(vm.coverUrl(remote.state.trackId), Modifier.size(44.dp))
                 else Cover(player.artworkUri, Modifier.size(44.dp), player.artworkData)
@@ -342,7 +343,11 @@ fun MiniPlayer(vm: MainViewModel, player: PlayerConnection, onOpen: () -> Unit, 
                 Icon(if (remote != null) Icons.Filled.Devices else Icons.Filled.Headphones, null, Modifier.size(16.dp),
                     tint = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.width(6.dp))
-                Text(if (remote != null) "Playing on ${remote.name}" else "This phone · $output",
+                Text(when {
+                        remote == null -> "This phone · $output"
+                        vm.target == remote.id -> "Controlling ${remote.name} · songs you tap play there"
+                        else -> "${remote.name} is playing · tap to choose"
+                    },
                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
@@ -506,7 +511,8 @@ private fun RemotePlayerScreen(vm: MainViewModel, remote: LivePlayer, onClose: (
             Spacer(Modifier.height(24.dp))
             Text(st.title ?: "Nothing playing", style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(st.artist ?: "", color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-            Text("Playing on ${remote.name}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            Text(if (vm.target == remote.id) "Controlling ${remote.name} · songs you tap play there" else "${remote.name} is playing · you're watching",
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.height(16.dp))
             val frac = if (st.duration > 0) (pos / st.duration).toFloat() else 0f
             Slider(value = drag ?: frac.coerceIn(0f, 1f), onValueChange = { drag = it },
@@ -569,6 +575,14 @@ fun DevicesDialog(vm: MainViewModel, player: PlayerConnection, onDismiss: () -> 
                     Text("Play on another device", style = MaterialTheme.typography.titleSmall)
                     Text("Tap a device to play there: what's playing moves along, and songs you tap play there. The buttons only control it.", style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    var where by remember { mutableStateOf(vm.tapWhere) }
+                    Spacer(Modifier.height(8.dp))
+                    Text("When another device is playing and you tap a song:", style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("ask" to "Ask", "there" to "Play there", "here" to "Also here").forEach { (k, l) ->
+                            androidx.compose.material3.FilterChip(selected = where == k, onClick = { where = k; vm.tapWhere = k }, label = { Text(l) })
+                        }
+                    }
                     if (me == null) Text("Not connected to the server's live service.", Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.error)
                     else if (devices.isEmpty()) Text("No other devices online. Open NoTrackTunes in a browser or on another phone.", Modifier.padding(top = 8.dp))
                 }
@@ -614,6 +628,31 @@ private fun pickDevice(vm: MainViewModel, player: PlayerConnection, players: Lis
         else players.firstOrNull { it.id == vm.target }?.state?.let { !it.paused && it.title != null } == true
     if (source != null && dest != null && source != dest && playing) vm.transfer(source, dest)
     vm.target = id
+}
+
+/** A song was tapped while another device plays: on that device (one stream), or here as well (two streams)? */
+@Composable
+fun PlayWhereDialog(vm: MainViewModel, player: PlayerConnection, p: MainViewModel.PendingPlay) {
+    var keep by remember { mutableStateOf(false) }
+    val done = { where: String ->
+        if (keep) vm.tapWhere = where
+        vm.pendingPlay = null
+        vm.play(player, p.list, p.index, where)
+    }
+    AlertDialog(onDismissRequest = { vm.pendingPlay = null },
+        title = { Text("Where should it play?") },
+        text = {
+            Column {
+                Text("${p.deviceName} is playing right now.")
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth().clickable { keep = !keep }, verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.material3.Checkbox(checked = keep, onCheckedChange = { keep = it })
+                    Text("Remember (change it in Devices)")
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { done("there") }) { Text("On ${p.deviceName}") } },
+        dismissButton = { TextButton(onClick = { done("here") }) { Text("Also on this phone") } })
 }
 
 /** Volume of another device; follows its reports, but keeps the dragged value while you're sliding. */
