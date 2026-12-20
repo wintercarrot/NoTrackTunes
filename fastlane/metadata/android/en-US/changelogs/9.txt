@@ -1,0 +1,1 @@
+Works in slim windows: menu button for the sidebar, fewer columns when narrow.
