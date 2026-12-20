@@ -43,7 +43,24 @@ object Appearance {
         val p = prefs(c)
         mode = p.getString("mode", "system")!!; accent = p.getString("accent", "green")!!; language = p.getString("language", "system")!!
     }
-    fun save(c: Context) = prefs(c).edit().putString("mode", mode).putString("accent", accent).putString("language", language).apply()
+    fun save(c: Context) {
+        prefs(c).edit().putString("mode", mode).putString("accent", accent).putString("language", language).apply()
+        applyIcon(c)
+    }
+
+    /** Switch the launcher icon to the accent colour ("dynamic" keeps green; themed icons follow the wallpaper). */
+    fun applyIcon(c: Context) {
+        val want = if (accent in ACCENTS) accent else "green"
+        val pm = c.packageManager
+        ACCENTS.keys.forEach { k ->
+            val comp = android.content.ComponentName(c, "app.notracktunes.Launcher_$k")
+            val state = if (k == want) android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                        else android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+            if (pm.getComponentEnabledSetting(comp) != state && !(k == "green" && k == want &&
+                    pm.getComponentEnabledSetting(comp) == android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT))
+                runCatching { pm.setComponentEnabledSetting(comp, state, android.content.pm.PackageManager.DONT_KILL_APP) }
+        }
+    }
 
     val german: Boolean get() = when (language) { "de" -> true; "en" -> false; else -> Locale.getDefault().language == "de" }
 }

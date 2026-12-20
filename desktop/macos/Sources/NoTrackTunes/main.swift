@@ -113,6 +113,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         cfg.websiteDataStore = .default()  // keeps the login (session cookie)
         cfg.mediaTypesRequiringUserActionForPlayback = []
         cfg.applicationNameForUserAgent = "NoTrackTunesMac"
+        cfg.userContentController.add(IconHandler(), name: "appIcon")
         web = WKWebView(frame: .zero, configuration: cfg)
         web.uiDelegate = self
         web.navigationDelegate = self
@@ -290,3 +291,15 @@ let delegate = AppDelegate()
 app.delegate = delegate
 app.setActivationPolicy(.regular)
 app.run()
+
+
+/// The page sends its icon in the chosen accent colour (a PNG data URL); show it in the Dock.
+final class IconHandler: NSObject, WKScriptMessageHandler {
+    func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
+        let prefix = "data:image/png;base64,"
+        guard let s = message.body as? String, s.hasPrefix(prefix), s.count < 400_000,
+              let data = Data(base64Encoded: String(s.dropFirst(prefix.count))),
+              let img = NSImage(data: data) else { return }
+        NSApp.applicationIconImage = img
+    }
+}

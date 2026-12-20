@@ -244,9 +244,10 @@ body.ml tbody tr:nth-child(odd) { background: color-mix(in srgb, var(--row) 45%,
 body.ml tr.track:hover { background: var(--row); }
 /* player on top: controls left, a centred "display" with cover, title and progress, extras right */
 body.ml #player { border-top: 0; border-bottom: 1px solid var(--row); padding: 8px 18px; gap: 6px 14px;
-  grid-template-columns: auto auto minmax(0, 640px) auto 1fr; justify-content: center;
-  grid-template-areas: "ctl cov np lov out" "ctl cov prog lov out"; }
-body.ml #controls { grid-area: ctl; display: flex; gap: 4px; }
+  /* the two side columns share the rest equally, so the display stays centred at any width */
+  grid-template-columns: minmax(max-content, 1fr) auto minmax(160px, 640px) auto minmax(max-content, 1fr);
+  grid-template-areas: "ctl cov np lov out" "ctl cov prog lov out"; align-items: center; }
+body.ml #controls { grid-area: ctl; display: flex; gap: 4px; justify-self: start; }
 body.ml #controls button { background: transparent; font-size: 20px; }
 body.ml #np-cover { grid-area: cov; width: 46px; height: 46px; border-radius: 4px; }
 body.ml #now-playing { grid-area: np; align-items: center; text-align: center; background: var(--bg); border-radius: 8px 8px 0 0; padding: 4px 12px 0; min-width: 0; }
@@ -254,6 +255,25 @@ body.ml #progress-wrap { grid-area: prog; background: var(--bg); border-radius: 
 body.ml #output-wrap { grid-area: out; display: flex; gap: 6px; align-items: center; justify-self: end; }
 body.ml #np-love { grid-area: lov; align-self: center; }
 body.ml #lyrics { top: 86px; bottom: auto; }
+body.ml #np-title, body.ml #np-artist { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+body.ml #progress-wrap { display: flex; align-items: center; gap: 8px; min-width: 0; }
+body.ml #progress { flex: 1; min-width: 0; }
+body.ml #output-wrap #volume { width: 110px; min-width: 60px; }
+body.ml #output { max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 1000px) {
+  body.ml #output-wrap #volume { width: 80px; }
+  body.ml #output { max-width: 120px; }
+  body.ml #player { gap: 6px 10px; padding: 8px 12px; }
+}
+/* narrow window: controls and extras on one row, the display below in full width */
+@media (max-width: 760px) {
+  body.ml #player { grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "ctl lov out" "np np np" "prog prog prog"; }
+  body.ml #np-cover { display: none; }
+  body.ml #output { max-width: 40px; text-overflow: clip; }
+  body.ml #lyrics { top: 130px; }
+}
+@media (max-width: 480px) { body.ml #sleep-btn, body.ml #sound-btn { display: none; } }
 @media (max-width: 700px) { body.ml { grid-template: auto 1fr / 1fr; grid-template-areas: "player" "main"; } }
 
 /* Forced theme (Settings → Look → Theme); beats the system preference. */

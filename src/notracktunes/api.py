@@ -1738,7 +1738,8 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
             import secrets as _secrets
             secret = _secrets.token_bytes(32)
             db.execute("INSERT INTO kv (key, value) VALUES ('sonos_secret', ?)", (secret.hex(),))
-        sonos_stream = StreamServer(_track_path, port=config.sonos_port, secret=secret)
+        sonos_stream = StreamServer(_track_path, port=config.sonos_port, secret=secret,
+                                    cache_dir=config.data_dir / "transcoded")
         sonos = SonosManager(hub, get_queue=lambda: _get_queue()["tracks"], track_path=_track_path,
                              stream=sonos_stream, on_finished=lambda t: record_play(PlayIn(track_id=t["id"])))
 

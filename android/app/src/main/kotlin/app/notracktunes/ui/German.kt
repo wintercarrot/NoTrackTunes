@@ -12,6 +12,10 @@ internal object German {
         "Also on this phone" to "Zusätzlich auf diesem Handy",
         "When another device is playing and you tap a song:" to "Wenn ein anderes Gerät spielt und du einen Titel antippst:",
         "Ask" to "Fragen", "Play there" to "Dort abspielen", "Also here" to "Auch hier",
+        "Ask every time" to "Jedes Mal fragen", "Play it there (one stream)" to "Dort abspielen (ein Stream)",
+        "Also play on this phone (two streams)" to "Zusätzlich auf diesem Handy (zwei Streams)",
+        "Other devices and Sonos speakers are reached through your NoTrackTunes server. Without it this phone can only play itself (Bluetooth works)." to
+            "Andere Geräte und Sonos-Lautsprecher laufen über deinen NoTrackTunes-Server. Ohne ihn spielt dieses Handy nur selbst (Bluetooth geht).",
         "Phone speaker" to "Lautsprecher",
         "Headphones" to "Kopfhörer",
         "USB headset" to "USB-Headset",

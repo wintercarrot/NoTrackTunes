@@ -96,6 +96,23 @@ function applyTheme() {
   document.documentElement.classList.toggle("dark", mode === "dark");
   document.documentElement.classList.toggle("light", mode === "light");
   if (/^#[0-9a-f]{6}$/i.test(accent)) document.body.style.setProperty("--accent", accent); else document.body.style.removeProperty("--accent");
+  appIcon();
+}
+
+// The icon (tab, and the Dock in the Mac app) in the accent colour: rounded square + note, drawn locally.
+function appIcon() {
+  const color = getComputedStyle(document.body).getPropertyValue("--accent").trim() || "#4fb38a";
+  const c = document.createElement("canvas"); c.width = c.height = 256;
+  const g = c.getContext("2d");
+  g.fillStyle = color; g.beginPath(); g.roundRect(22, 22, 212, 212, 46); g.fill();
+  g.fillStyle = "#fff";
+  g.beginPath(); g.ellipse(124, 166, 25, 22, 0, 0, 2 * Math.PI); g.fill();   // note head
+  g.fillRect(134, 70, 14, 98);                                               // stem
+  g.fillRect(134, 70, 52, 30);                                               // flag
+  const url = c.toDataURL("image/png");
+  let link = document.querySelector("link[rel=icon]");
+  if (link) link.href = url;
+  try { window.webkit?.messageHandlers?.appIcon?.postMessage(url); } catch { /* not the Mac app */ }
 }
 applyTheme();
 if (IN_APP) document.body.classList.add("desktop-app");

@@ -171,8 +171,10 @@ def local_ip_for(remote_ip: str) -> str:
 class StreamServer:
     """Serves single songs to speakers through signed, expiring URLs: /s/<id>/<expiry>/<sig>.<ext>"""
 
-    def __init__(self, track_path, port: int = 8413, host: str = "0.0.0.0", secret: bytes | None = None):
+    def __init__(self, track_path, port: int = 8413, host: str = "0.0.0.0", secret: bytes | None = None,
+                 cache_dir: Path | None = None):
         self.track_path = track_path   # (track_id) -> Path (validated, inside the library)
+        self.cache_dir = cache_dir     # converted FLAC copies (shared with /stream): seekable, with a length
         self.port, self.host = port, host
         self.secret = secret or secrets.token_bytes(32)
         self._server: ThreadingHTTPServer | None = None
@@ -221,6 +223,13 @@ class StreamServer:
                 except Exception:
                     return self._deny()
                 if m.group(4) == ".flac" and path.suffix.lower() != ".flac":
+                    if outer.cache_dir is not None:
+                        # A finished file with Content-Length and ranges: speakers stall on endless pipes.
+                        from .transcode import TranscodeError, flac_for
+                        try:
+                            return self._file(flac_for(path, outer.cache_dir, int(m.group(1))), head)
+                        except (TranscodeError, OSError):
+                            pass
                     return self._transcode(path, head)
                 self._file(path, head)
 
@@ -317,10 +326,17 @@ class SonosPlayer:
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self._loaded_track: int | None = None
+        self.queue: list[dict] = []    # the songs it was started with (others may change the shared queue meanwhile)
+        self._quiet_until = 0.0        # don't let a stale poll undo a command that was just sent
+        self._loaded_at = 0.0
+        self._seen_playing = False
         threading.Thread(target=self._poll_loop, name="sonos-poll", daemon=True).start()
 
+    def _q(self) -> list[dict]:
+        return self.queue or self.get_queue()
+
     def state(self) -> dict:
-        q = self.get_queue()
+        q = self._q()
         t = q[self.index] if 0 <= self.index < len(q) else {}
         return {"track_id": t.get("id"), "title": t.get("title"), "artist": t.get("artist"), "album": t.get("album"),
                 "duration": self.duration or t.get("duration"), "position": self.position, "paused": self.paused,
@@ -330,14 +346,16 @@ class SonosPlayer:
         a = cmd["action"]
         try:
             with self._lock:
+                self._quiet_until = time.monotonic() + 3
                 if a == "load":
+                    self.queue = list(self.get_queue())
                     self.index = cmd["queue_index"]
                     self._load(cmd.get("position", 0.0), cmd.get("autoplay", True))
                 elif a == "play" or (a == "toggle" and self.paused):
                     if self._loaded_track is None:
                         self._load(self.position, True)
                     else:
-                        self.soap(self.ip, "AVTransport", "Play", {"InstanceID": 0, "Speed": 1})
+                        self._play()
                         self.paused = False
                 elif a == "pause" or a == "toggle":
                     self.soap(self.ip, "AVTransport", "Pause", {"InstanceID": 0})
@@ -362,8 +380,19 @@ class SonosPlayer:
             self.error = str(e)
         self.hub.local_state_changed(self)
 
+    def _play(self) -> None:
+        # Right after SetAVTransportURI the speaker can still be "TRANSITIONING" and refuse Play (UPnP 701).
+        for attempt in range(4):
+            try:
+                self.soap(self.ip, "AVTransport", "Play", {"InstanceID": 0, "Speed": 1})
+                return
+            except SonosError:
+                if attempt == 3:
+                    raise
+                time.sleep(0.5)
+
     def _load(self, position: float, play: bool) -> None:
-        q = self.get_queue()
+        q = self._q()
         if not 0 <= self.index < len(q):
             self.paused, self._loaded_track = True, None
             try:
@@ -384,6 +413,7 @@ class SonosPlayer:
                 f'<res protocolInfo="http-get:*:{mime}:*">{html.escape(url)}</res></item></DIDL-Lite>')
         self.soap(self.ip, "AVTransport", "SetAVTransportURI", {"InstanceID": 0, "CurrentURI": url, "CurrentURIMetaData": didl})
         self._loaded_track = t["id"]
+        self._loaded_at, self._seen_playing = time.monotonic(), False
         self.position, self.duration = position, t.get("duration")
         if position > 1:
             try:
@@ -391,7 +421,7 @@ class SonosPlayer:
             except SonosError:
                 pass
         if play:
-            self.soap(self.ip, "AVTransport", "Play", {"InstanceID": 0, "Speed": 1})
+            self._play()
         self.paused = not play
 
     def _poll_loop(self) -> None:
@@ -418,18 +448,32 @@ class SonosPlayer:
                         self.position = _secs(_tag(info, "RelTime"))
                         self.duration = _secs(_tag(info, "TrackDuration")) or self.duration
                         was_playing = not self.paused
+                        quiet = time.monotonic() < self._quiet_until
                         if tstate == "PLAYING":
-                            self.paused = False
+                            self._seen_playing = True
+                            if not quiet:
+                                self.paused = False
                         elif tstate == "PAUSED_PLAYBACK":
-                            self.paused = True
-                        elif tstate == "STOPPED" and was_playing:
+                            if not quiet:
+                                self.paused = True
+                        elif tstate in ("STOPPED", "NO_MEDIA_PRESENT") and was_playing and not quiet and not self._seen_playing:
+                            # never started: the speaker couldn't fetch or play the file. Say so instead of
+                            # showing "playing" (or racing through the whole queue).
+                            if time.monotonic() - self._loaded_at > 8:
+                                self.paused = True
+                                self.error = ("The speaker couldn't play this song. Check that it can reach this "
+                                              f"computer on port {self.stream.port} (firewall).")
+                                self.hub.local_state_changed(self)
+                                continue
+                        elif tstate == "STOPPED" and was_playing and not quiet:
                             # finished: count the play and go on with the queue
-                            q = self.get_queue()
+                            q = self._q()
                             if self.on_finished and 0 <= self.index < len(q):
                                 self.on_finished(q[self.index])
                             self.index += 1
                             self._load(0.0, True)
-                self.error = None
+                    if self._seen_playing:
+                        self.error = None
             except SonosError as e:
                 self.error = str(e)
             except Exception:

@@ -578,12 +578,15 @@ fun DevicesDialog(vm: MainViewModel, player: PlayerConnection, onDismiss: () -> 
                     var where by remember { mutableStateOf(vm.tapWhere) }
                     Spacer(Modifier.height(8.dp))
                     Text("When another device is playing and you tap a song:", style = MaterialTheme.typography.bodySmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("ask" to "Ask", "there" to "Play there", "here" to "Also here").forEach { (k, l) ->
-                            androidx.compose.material3.FilterChip(selected = where == k, onClick = { where = k; vm.tapWhere = k }, label = { Text(l) })
+                    // One option per line: three chips side by side got squeezed and wrapped in the dialog.
+                    listOf("ask" to "Ask every time", "there" to "Play it there (one stream)", "here" to "Also play on this phone (two streams)").forEach { (k, l) ->
+                        Row(Modifier.fillMaxWidth().clickable { where = k; vm.tapWhere = k }.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            androidx.compose.material3.RadioButton(selected = where == k, onClick = { where = k; vm.tapWhere = k })
+                            Text(l, style = MaterialTheme.typography.bodyMedium)
                         }
                     }
-                    if (me == null) Text("Not connected to the server's live service.", Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.error)
+                    if (vm.localOnly) Text("Other devices and Sonos speakers are reached through your NoTrackTunes server. Without it this phone can only play itself (Bluetooth works).", Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.error)
+                    else if (me == null) Text("Not connected to the server's live service.", Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.error)
                     else if (devices.isEmpty()) Text("No other devices online. Open NoTrackTunes in a browser or on another phone.", Modifier.padding(top = 8.dp))
                 }
                 items(devices, key = { it.id }) { p -> DeviceRow(vm, p, pick) }
@@ -609,6 +612,7 @@ private fun DeviceRow(vm: MainViewModel, p: LivePlayer, pick: (String?) -> Unit)
             fontWeight = FontWeight.SemiBold, color = if (shown) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
         Text(st.title?.let { (if (st.paused) "Paused: " else "Playing: ") + it } ?: "Idle",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        st.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, maxLines = 3) }
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { vm.remote(p.id, "prev") }) { Icon(Icons.Filled.SkipPrevious, "Previous") }
             IconButton(onClick = { vm.remote(p.id, "toggle") }) { Icon(if (st.paused) Icons.Filled.PlayArrow else Icons.Filled.Pause, "Play/pause") }

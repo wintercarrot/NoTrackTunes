@@ -344,8 +344,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun removeFromQueue(player: PlayerConnection, index: Int) { player.controller?.removeMediaItem(index); pushQueue(player) }
     fun clearQueue(player: PlayerConnection) { player.controller?.clearMediaItems(); pushQueue(player) }
 
+    /** The phone plays its own second stream: keep its queue to itself, or the other device's next/prev would jump into it. */
+    var ownStream = false
+
     fun pushQueue(player: PlayerConnection) {
-        if (localOnly) return
+        if (localOnly || ownStream) return
         val c = player.controller ?: return
         val ids = (0 until c.mediaItemCount).mapNotNull { c.getMediaItemAt(it).mediaId.toIntOrNull() }
         if (ids.size != c.mediaItemCount) return  // mixed with phone files: keep the server queue as is
@@ -374,16 +377,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun watching(player: PlayerConnection): app.notracktunes.data.LivePlayer? {
         if (target != null || player.isPlaying || localOnly) return null
         val me = app.live.me.value
-        return app.live.players.value.firstOrNull { it.id != me && !it.state.paused && it.state.title != null }
+        // Only devices that reported recently: a closed laptop or a frozen tab keeps saying "playing" forever,
+        // and asking about it on every tap made playback on the phone feel broken.
+        val fresh = System.currentTimeMillis() / 1000.0 - 45
+        return app.live.players.value.firstOrNull { it.id != me && !it.state.paused && it.state.title != null && it.state.updated > fresh }
     }
 
     fun play(player: PlayerConnection, list: List<Track>, index: Int, where: String? = null) {
         if (list.isEmpty()) return
         val w = watching(player)
+        var second = false
         if (w != null && list.all { it.localUri == null }) {
             when (where ?: tapWhere) {
                 "there" -> target = w.id
-                "here" -> {}
+                "here" -> second = true
                 else -> { pendingPlay = PendingPlay(list, index, w.id, w.name); return }
             }
         }
@@ -404,7 +411,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         player.play(list, index)
         target = null  // playing here now
-        if (localOnly) return
+        // Keep a running second stream separate until the phone plays alone again.
+        ownStream = second || (ownStream && app.live.players.value.any { it.id != app.live.me.value && !it.state.paused })
+        if (localOnly || ownStream) return
         viewModelScope.launch {
             try { serverQueue = api()?.setQueue(list.map { it.id }, index) } catch (_: ApiException) {}
         }
