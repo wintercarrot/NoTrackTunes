@@ -1,0 +1,1 @@
+Sonos spielt zuverlässiger und zeigt an, wenn ein Lied nicht geht. Flüssigere Wiedergabe mit mehreren Geräten (klar ein oder zwei Streams, geschlossene Geräte werden ignoriert). Bessere obere Leiste bei kleinen Fenstern. App-Symbol folgt deiner Farbe.

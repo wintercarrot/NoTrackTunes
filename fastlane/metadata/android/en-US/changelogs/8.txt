@@ -1,0 +1,1 @@
+Sonos plays more reliably and shows when a song fails. Smoother playback with several devices (clear one or two streams, closed devices ignored). Better top bar when the window is resized. App icon follows your colour.
