@@ -270,7 +270,7 @@ body.ml #output { max-width: 190px; overflow: hidden; text-overflow: ellipsis; w
   body.ml #player { grid-template-columns: auto minmax(0, 1fr) auto;
     grid-template-areas: "ctl lov out" "np np np" "prog prog prog"; }
   body.ml #np-cover { display: none; }
-  body.ml #output { max-width: 40px; text-overflow: clip; }
+  body.ml #output { max-width: 34px; padding-left: 7px; padding-right: 0; text-overflow: clip; }
   body.ml #lyrics { top: 130px; }
 }
 @media (max-width: 480px) { body.ml #sleep-btn, body.ml #sound-btn { display: none; } }
@@ -323,3 +323,26 @@ th.sortable:hover, th.sorted { color: var(--text); }
 .side-row select { width: auto; flex: 0 0 auto; margin: 0; }
 .side-row .side-name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .side-row .side-name small { opacity: .6; margin-left: 6px; }
+
+/* Slim windows: the sidebar becomes a drawer behind the ☰ button; less important columns step aside. */
+#menu-btn { display: none; font-size: 18px; }
+@media (max-width: 700px) {
+  #menu-btn { display: inline-block; }
+  body.ml header { flex-direction: row; flex-wrap: wrap; gap: 8px; align-items: center; }
+  body.ml #view-title { flex: 1; min-width: 0; font-size: 22px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  body.ml #search { order: 3; max-width: none; flex-basis: 100%; }
+  body.side-open #sidebar { display: flex; position: fixed; top: 0; left: 0; bottom: 0; width: min(280px, 85vw); z-index: 30;
+    background: var(--panel); box-shadow: 0 0 30px rgba(0,0,0,.35); }
+  body.side-open::after { content: ""; position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 29; }
+  body.ml main { padding: 14px 14px; }
+  main { overflow-x: auto; }
+  tr.track td:nth-child(7), thead th:nth-child(7) { display: none; }   /* plays */
+}
+@media (max-width: 560px) {
+  tr.track td:nth-child(2), thead th:nth-child(2), tr.track td:nth-child(5), thead th:nth-child(5) { display: none; }  /* #, album */
+}
+@media (max-width: 420px) {
+  tr.track td:nth-child(8), thead th:nth-child(8) { display: none; }   /* rating */
+  body.ml #output-wrap #volume { width: 56px; }
+  body.ml #lyrics-btn { display: none; }
+}

@@ -553,7 +553,7 @@ const I18N_DE = {
  "Import a playlist (Spotify CSV, M3U, YouTube…)": "Playlist importieren (Spotify-CSV, M3U, YouTube…)",
  "New playlist": "Neue Playlist",
  "Search songs, artists, albums, genres, playlists…  ( / )": "Titel, Künstler, Alben, Genres, Playlists suchen…  ( / )",
- "Favourite": "Favorit",
+ "Favourite": "Favorit", "Menu": "Menü",
  "Previous": "Zurück",
  "Play/Pause (Space)": "Wiedergabe/Pause (Leertaste)",
  "Next": "Weiter",

@@ -116,6 +116,14 @@ function appIcon() {
 }
 applyTheme();
 if (IN_APP) document.body.classList.add("desktop-app");
+// ☰ (slim windows): the sidebar slides in; picking something or clicking beside it closes it again.
+$("#menu-btn")?.addEventListener("click", (e) => { e.stopPropagation(); document.body.classList.toggle("side-open"); });
+document.addEventListener("click", (e) => {
+  if (!document.body.classList.contains("side-open")) return;
+  const side = $("#sidebar");
+  if (!side.contains(e.target) || e.target.closest("nav button")) document.body.classList.remove("side-open");
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") document.body.classList.remove("side-open"); });
 
 // Menus from the player bar: above it (bar at the bottom) or below it (bar on top, music look).
 function placeAbovePlayer(menu, r) {
