@@ -277,7 +277,7 @@ fun MainScreen(vm: MainViewModel, player: PlayerConnection, settings: ServerSett
             }
           }
             vm.error?.let { ErrorBanner(it) { vm.error = null } }
-            player.error?.let { ErrorBanner(it) {} }
+            player.error?.let { ErrorBanner(it) { player.dismissError() } }
         }
     }
 }

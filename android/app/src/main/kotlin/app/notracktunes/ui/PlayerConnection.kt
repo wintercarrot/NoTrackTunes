@@ -33,6 +33,9 @@ class PlayerConnection(context: Context) {
     var position by mutableLongStateOf(0L); private set
     var duration by mutableLongStateOf(0L); private set
     var error by mutableStateOf<String?>(null); private set
+    private var errorId: String? = null   // song the error belongs to: playing another clears it
+    private val errorTimer = android.os.Handler(android.os.Looper.getMainLooper())
+    fun dismissError() { error = null; errorId = null; errorTimer.removeCallbacksAndMessages(null) }
     var shuffle by mutableStateOf(false); private set
     var repeat by mutableIntStateOf(Player.REPEAT_MODE_OFF); private set
 
@@ -41,6 +44,9 @@ class PlayerConnection(context: Context) {
         override fun onPlayerError(e: androidx.media3.common.PlaybackException) {
             error = if (e.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS)
                 "The server refused the stream (token or file problem)" else "Playback error: ${e.errorCodeName}"
+            errorId = controller?.currentMediaItem?.mediaId
+            errorTimer.removeCallbacksAndMessages(null)
+            errorTimer.postDelayed({ dismissError() }, 8000)
         }
     }
 
@@ -63,7 +69,7 @@ class PlayerConnection(context: Context) {
         index = p.currentMediaItemIndex; count = p.mediaItemCount
         position = p.currentPosition.coerceAtLeast(0)
         duration = p.duration.takeIf { it > 0 } ?: 0
-        if (p.isPlaying) error = null
+        if (error != null && (p.isPlaying || currentId != errorId)) dismissError()
         shuffle = p.shuffleModeEnabled; repeat = p.repeatMode
     }
 
