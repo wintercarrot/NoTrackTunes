@@ -1,0 +1,1 @@
+Playback error message can be tapped away and disappears when another song plays.
