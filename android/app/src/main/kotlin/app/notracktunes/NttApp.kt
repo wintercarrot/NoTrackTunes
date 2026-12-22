@@ -59,6 +59,9 @@ class NttApp : Application() {
 
     val downloads: app.notracktunes.data.Downloads by lazy { app.notracktunes.data.Downloads(this, http) }
 
+    /** Sonos speakers the phone controls itself (no server needed). */
+    val sonos: app.notracktunes.playback.SonosDirect by lazy { app.notracktunes.playback.SonosDirect(this) }
+
     /** For background workers: wait until the saved settings are loaded. */
     suspend fun awaitApi(): Api? {
         kotlinx.coroutines.withTimeoutOrNull(5000) { settings.first { it != null } }

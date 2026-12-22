@@ -46,6 +46,13 @@ class LiveClient(private val http: OkHttpClient) {
 
     private val _players = MutableStateFlow<List<LivePlayer>>(emptyList())
     val players: StateFlow<List<LivePlayer>> = _players
+    // Server players + Sonos speakers this phone controls itself (ids "direct:…", see SonosDirect).
+    @Volatile private var serverPlayers: List<LivePlayer> = emptyList()
+    @Volatile private var directPlayers: List<LivePlayer> = emptyList()
+    private fun publish() { _players.value = serverPlayers + directPlayers }
+    fun setDirect(list: List<LivePlayer>) { directPlayers = list; publish() }
+    /** Commands for "direct:" players go here instead of the server. */
+    var onDirectCommand: ((String, LiveCommand) -> Unit)? = null
     private val _me = MutableStateFlow<String?>(null)
     val me: StateFlow<String?> = _me
 
@@ -67,7 +74,7 @@ class LiveClient(private val http: OkHttpClient) {
         target = null
         main.removeCallbacksAndMessages(null)
         ws?.close(1000, null); ws = null
-        _players.value = emptyList(); _me.value = null
+        serverPlayers = emptyList(); publish(); _me.value = null
     }
 
     private fun connect() {
@@ -86,7 +93,7 @@ class LiveClient(private val http: OkHttpClient) {
     private fun retry(socket: WebSocket) {
         main.post {
             if (socket !== ws || target == null) return@post
-            ws = null; _players.value = emptyList()
+            ws = null; serverPlayers = emptyList(); publish()
             main.postDelayed({ if (ws == null) connect() }, retryMs)
             retryMs = (retryMs * 2).coerceAtMost(30_000)
         }
@@ -99,7 +106,7 @@ class LiveClient(private val http: OkHttpClient) {
         when (str("type")) {
             "welcome" -> _me.value = str("player_id")
             "library" -> main.post { onLibraryChanged?.invoke() }
-            "players" -> _players.value = runCatching {
+            "players" -> { serverPlayers = runCatching {
                 m["players"]!!.jsonArray.map { e ->
                     val p = e.jsonObject
                     val s = p["state"]?.jsonObject ?: JsonObject(emptyMap())
@@ -108,7 +115,7 @@ class LiveClient(private val http: OkHttpClient) {
                             runCatching { s["paused"]?.jsonPrimitive?.booleanOrNull }.getOrNull() ?: true, num("updated", s) ?: 0.0,
                             num("volume", s), str("error", s)))
                 }
-            }.getOrDefault(emptyList())
+            }.getOrDefault(emptyList()); publish() }
             "command" -> {
                 val cmd = LiveCommand(str("action") ?: return, num("position", m), num("volume", m),
                     runCatching { m["queue_index"]?.jsonPrimitive?.intOrNull }.getOrNull(),
@@ -135,6 +142,9 @@ class LiveClient(private val http: OkHttpClient) {
 
     fun command(target: String, action: String, position: Double? = null, volume: Double? = null,
                 queueIndex: Int? = null, autoplay: Boolean = true) {
+        if (target.startsWith("direct:")) {
+            onDirectCommand?.invoke(target, LiveCommand(action, position, volume, queueIndex, autoplay)); return
+        }
         ws?.send(buildJsonObject {
             put("type", "command"); put("target", target); put("action", action)
             queueIndex?.let { put("queue_index", it); put("autoplay", autoplay) }

@@ -398,7 +398,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         radioOn = false
-        val remote = target?.takeIf { t -> !localOnly && app.live.players.value.any { it.id == t } }
+        // A Sonos speaker the phone controls itself: phone files and downloads play there, no server involved.
+        target?.takeIf { it.startsWith("direct:") && app.live.players.value.any { p -> p.id == it } }?.let { d ->
+            app.sonos.play(d, list, index)
+            if (player.isPlaying) player.controller?.pause()
+            return
+        }
+        val remote = target?.takeIf { t -> !t.startsWith("direct:") && !localOnly && app.live.players.value.any { it.id == t } }
         if (remote != null && list.any { it.localUri != null }) {
             android.widget.Toast.makeText(app, tr("This song is only on the phone, so it plays here."), android.widget.Toast.LENGTH_LONG).show()
         }
@@ -495,7 +501,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Volume keys while another device is the target: change that device's volume. false = not handled. */
     fun stepRemoteVolume(up: Boolean): Double? {
         val t = target ?: return null
-        if (localOnly) return null
+        if (localOnly && !t.startsWith("direct:")) return null
         val p = app.live.players.value.firstOrNull { it.id == t } ?: return null
         val reported = p.state.volume ?: return null
         // Quick presses build on the last value sent (the device's report may not be back yet).
@@ -507,4 +513,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return v
     }
     fun transfer(source: String, target: String) = app.live.transfer(source, target)
+
+    // ---- Sonos without the server ----
+    val sonosSearching get() = app.sonos.searching
+    val sonosMessage get() = app.sonos.message
+    fun searchSonos() = app.sonos.search()
+
+    /** Device switch where the phone's own Sonos control is involved (from/to "direct:…"). */
+    fun switchDirect(player: PlayerConnection, to: String?) {
+        val from = target
+        target = to
+        if (from == to) return
+        // What's playing now (phone or direct speaker) moves along.
+        val moving: Triple<List<Track>, Int, Double>? = when {
+            from == null -> player.controller?.takeIf { player.isPlaying }?.let { c ->
+                val items = (0 until c.mediaItemCount).map { c.getMediaItemAt(it) }
+                Triple(items.map { it.toTrack() }, c.currentMediaItemIndex, c.currentPosition / 1000.0)
+            }
+            from.startsWith("direct:") -> if (app.sonos.isPlaying(from)) app.sonos.takeBack(from) else { app.sonos.takeBack(from); null }
+            else -> null   // a server device: it keeps playing, songs you tap now go to the new target
+        }
+        moving ?: return
+        val (list, index, pos) = moving
+        when {
+            to == null -> player.play(list, index, (pos * 1000).toLong())
+            to.startsWith("direct:") -> { app.sonos.play(to, list, index, pos); if (from == null) player.controller?.pause() }
+        }
+    }
+
+    private fun androidx.media3.common.MediaItem.toTrack(): Track {
+        val md = mediaMetadata
+        val local = mediaId.removePrefix("local:").takeIf { mediaId.startsWith("local:") }?.toLongOrNull()
+        return Track(id = (if (local != null) local.toInt() else mediaId.toIntOrNull()) ?: 0, title = md.title?.toString(),
+            artist = md.artist?.toString(), album = md.albumTitle?.toString(),
+            localUri = local?.let { LocalLibrary.uriFor(it).toString() },
+            startTime = clippingConfiguration.startPositionMs.takeIf { it > 0 }?.let { it / 1000.0 },
+            stopTime = clippingConfiguration.endPositionMs.takeIf { it != Long.MIN_VALUE }?.let { it / 1000.0 })
+    }
 }

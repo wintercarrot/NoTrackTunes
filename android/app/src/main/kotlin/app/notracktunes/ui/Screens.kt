@@ -585,16 +585,27 @@ fun DevicesDialog(vm: MainViewModel, player: PlayerConnection, onDismiss: () -> 
                             Text(l, style = MaterialTheme.typography.bodyMedium)
                         }
                     }
-                    if (vm.localOnly) Text("Other devices and Sonos speakers are reached through your NoTrackTunes server. Without it this phone can only play itself (Bluetooth works).", Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.error)
+                    if (vm.localOnly) Text("Other computers and phones are reached through your NoTrackTunes server. Sonos speakers on this Wi-Fi work without it (below).", Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.error)
                     else if (me == null) Text("Not connected to the server's live service.", Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.error)
                     else if (devices.isEmpty()) Text("No other devices online. Open NoTrackTunes in a browser or on another phone.", Modifier.padding(top = 8.dp))
                 }
                 items(devices, key = { it.id }) { p -> DeviceRow(vm, p, pick) }
+                // Sonos straight from the phone: always possible, the only way without the server.
+                if (vm.localOnly || speakers.none { it.kind == "sonos" && !it.id.startsWith("direct:") }) item {
+                    val searching by vm.sonosSearching.collectAsState()
+                    val msg by vm.sonosMessage.collectAsState()
+                    Spacer(Modifier.height(16.dp))
+                    Text("Sonos on this Wi-Fi", style = MaterialTheme.typography.titleSmall)
+                    Text("The phone finds and controls the speakers itself and plays the songs stored on it (phone files and downloads). Stays on your network.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TextButton(onClick = { vm.searchSonos() }, enabled = !searching) { Text(if (searching) "Searching…" else "Search for Sonos speakers") }
+                    msg?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                }
                 if (speakers.isNotEmpty()) {
                     item {
                         Spacer(Modifier.height(16.dp))
-                        Text("Multi-room speakers (Snapcast)", style = MaterialTheme.typography.titleSmall)
-                        Text("Plays in sync on all your speakers.", style = MaterialTheme.typography.bodySmall,
+                        Text("Speakers", style = MaterialTheme.typography.titleSmall)
+                        Text("Sonos speakers and multi-room (Snapcast, all in sync).", style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     items(speakers, key = { it.id }) { p -> DeviceRow(vm, p, pick) }
@@ -626,6 +637,7 @@ private fun DeviceRow(vm: MainViewModel, p: LivePlayer, pick: (String?) -> Unit)
 
 /** Make [id] (null = this phone) the playing device; whatever plays on the current one continues there. */
 private fun pickDevice(vm: MainViewModel, player: PlayerConnection, players: List<LivePlayer>, me: String?, id: String?) {
+    if (id?.startsWith("direct:") == true || vm.target?.startsWith("direct:") == true) return vm.switchDirect(player, id)
     val source = vm.target ?: me
     val dest = id ?: me
     val playing = if (vm.target == null) player.isPlaying
