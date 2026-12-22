@@ -1,0 +1,1 @@
+Sonos direkt vom Handy (ohne Server). Gestartete Titel spielen auf dem gewählten Gerät. Metadaten-Dialog mit Start-/Stoppzeit, Umbenennen per Klick auf den Titel, Im Finder zeigen, Playlist-Untermenü. Schneller zur Handy-Musik, wenn der Server weg ist.

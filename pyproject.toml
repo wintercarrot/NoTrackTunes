@@ -1,6 +1,6 @@
 [project]
 name = "notracktunes"
-version = "0.2.8"
+version = "0.2.9"
 description = "Privacy-first, local-first FOSS music player with optional downloading, tagging, recommendations and sync."
 readme = "README.md"
 license = "AGPL-3.0-only"

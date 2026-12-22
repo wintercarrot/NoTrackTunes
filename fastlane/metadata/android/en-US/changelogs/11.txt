@@ -1,0 +1,1 @@
+Sonos straight from the phone (no server needed). Songs you start play on the picked device. Metadata dialog with start/stop time, rename by clicking the title, Show in Finder, playlist submenu. Faster switch to phone music when the server is away.
