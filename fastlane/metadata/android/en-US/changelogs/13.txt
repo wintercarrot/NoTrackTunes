@@ -1,0 +1,1 @@
+Web and desktop player: shuffle on/off and repeat (whole queue / this song).
