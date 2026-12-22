@@ -29,6 +29,8 @@ internal object German {
         "Add to playlist…" to "Zur Playlist hinzufügen…",
         "Download to phone" to "Aufs Handy laden",
         "Edit tags…" to "Tags bearbeiten…",
+        "Metadata…" to "Metadaten…",
+        "Metadata" to "Metadaten",
         "Close" to "Schließen",
         "Clear" to "Löschen",
         "Unknown" to "Unbekannt",

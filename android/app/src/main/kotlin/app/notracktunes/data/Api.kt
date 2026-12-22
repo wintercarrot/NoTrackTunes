@@ -72,6 +72,13 @@ class Api(val base: HttpUrl, private val http: OkHttpClient) {
         }
 
     suspend fun status(): Status = call("GET", "api/status")
+    /** Does the server answer at all, within a few seconds? (Away from home the normal timeout is far too long.) */
+    suspend fun reachable(): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            http.newBuilder().callTimeout(4, java.util.concurrent.TimeUnit.SECONDS).build()
+                .newCall(Request.Builder().url(url("api/status")).build()).execute().use { true }
+        }.getOrDefault(false)
+    }
     /** Untyped access for the tool screens (downloads, tagging, duplicates, import, smart editor). */
     suspend fun raw(method: String, path: String, body: kotlinx.serialization.json.JsonElement? = null,
                     query: Map<String, String> = emptyMap()): kotlinx.serialization.json.JsonElement =

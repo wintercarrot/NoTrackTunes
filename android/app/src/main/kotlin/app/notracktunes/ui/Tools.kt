@@ -255,7 +255,7 @@ private fun TagScreen(vm: MainViewModel, track: Track, onClose: () -> Unit) {
         } catch (e: ApiException) { err = e.message } finally { busy = false }
     }
     Column(Modifier.fillMaxSize()) {
-        BackTitle("Edit tags", onBack = onClose)
+        BackTitle("Metadata", onBack = onClose)
         LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item {
                 Text(track.title ?: "?", style = MaterialTheme.typography.titleMedium)

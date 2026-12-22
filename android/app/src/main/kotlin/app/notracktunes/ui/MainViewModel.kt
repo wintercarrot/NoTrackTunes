@@ -101,6 +101,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (noServer) { loadPhoneLibrary(); return@launchSafe }
         val a = api() ?: return@launchSafe
         try {
+            // Quick check first: an unreachable server (away from home) shouldn't make the phone wait for the long
+            // connect timeout before it shows its own music.
+            if (!a.reachable()) throw ApiException("Couldn't reach the server")
             stats = a.stats()
         } catch (e: ApiException) {
             // Server unreachable (or our access was removed): play the phone's own music, downloaded songs included
@@ -162,7 +165,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun ping() = viewModelScope.launch {
         if (noServer) return@launch
         val a = api() ?: return@launch
-        val ok = try { a.status(); true } catch (_: ApiException) { false }
+        val ok = a.reachable() && try { a.status(); true } catch (_: ApiException) { false }
         val wasOffline = serverOnline == false
         if (ok && wasOffline) { serverOnline = true; refreshAll() }
         else if (!ok && !wasOffline) refreshAll()   // just went away: switch to the phone's music

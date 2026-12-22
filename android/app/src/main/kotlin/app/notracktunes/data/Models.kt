@@ -21,6 +21,9 @@ data class Track(
     val rating: Int = 0,
     /** 1 = favourite (❤). */
     val loved: Int = 0,
+    /** Metadata → Length (set on the computer): play only from start_time to stop_time, in seconds. */
+    @SerialName("start_time") val startTime: Double? = null,
+    @SerialName("stop_time") val stopTime: Double? = null,
     /** Set for music stored on this phone (offline mode); never sent to a server. */
     @kotlinx.serialization.Transient val localUri: String? = null,
     /** Folder of a phone file (absolute path), for the Folders view. */

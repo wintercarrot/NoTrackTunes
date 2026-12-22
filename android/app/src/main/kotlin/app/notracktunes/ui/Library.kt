@@ -101,7 +101,7 @@ private fun TrackMenu(vm: MainViewModel, player: PlayerConnection, t: Track, exp
             DropdownMenuItem({ Text("Add to playlist…") }, { onDismiss(); pickPlaylist = true })
             DropdownMenuItem({ Text("Download to phone") }, { onDismiss(); vm.download(listOf(t)) })
             if (vm.serverFeatures["tagging"] == true && vm.serverOnline != false)
-                DropdownMenuItem({ Text("Edit tags…") }, { onDismiss(); vm.tool = Tool.Tags(t) })
+                DropdownMenuItem({ Text("Metadata…") }, { onDismiss(); vm.tool = Tool.Tags(t) })
         }
         extra.forEach { (label, fn) -> DropdownMenuItem({ Text(label) }, { onDismiss(); fn() }) }
         fileActions.forEach { (label, fn) -> DropdownMenuItem({ Text(label) }, { onDismiss(); fn() }) }

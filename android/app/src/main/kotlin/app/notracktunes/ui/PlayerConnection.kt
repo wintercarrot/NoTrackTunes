@@ -105,4 +105,11 @@ fun Track.toMediaItem(): MediaItem = MediaItem.Builder()
             .setIsBrowsable(false)
             .build()
     )
+    .apply {
+        if ((startTime ?: 0.0) > 0 || stopTime != null) setClippingConfiguration(
+            MediaItem.ClippingConfiguration.Builder()
+                .setStartPositionMs(((startTime ?: 0.0) * 1000).toLong())
+                .apply { stopTime?.let { setEndPositionMs((it * 1000).toLong()) } }
+                .build())
+    }
     .build()
