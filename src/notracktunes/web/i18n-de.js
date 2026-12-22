@@ -1,6 +1,7 @@
 // German texts for the web interface (keys = the English texts in app.js / index.html).
 const I18N_DE = {
   words: {
+ "Can't read this file's tags: ": "Die Tags dieser Datei lassen sich nicht lesen: ",
  "ℹ Metadata…": "ℹ Metadaten…",
  "Metadata": "Metadaten",
  "Show in Finder": "Im Finder zeigen",

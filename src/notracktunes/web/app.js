@@ -422,15 +422,27 @@ function renderTracks(tracks, opts = {}) {
     selectionBar(opts);
   });
   const tbody = el("tbody", {}, ...rows);
-  const more = (from) => {
-    if (token !== renderToken || from >= tracks.length) return;
+  // More rows only when you scroll near the end: thousands of table rows at once made WebKit (the Mac app) sluggish.
+  let shown = Math.min(FIRST, tracks.length);
+  const sentinel = el("div", { class: "list-more" });
+  const more = () => {
+    if (token !== renderToken || shown >= tracks.length) return;
     const frag = document.createDocumentFragment();
-    for (let i = from; i < Math.min(from + BATCH, tracks.length); i++) frag.append(makeRow(tracks[i], i));
+    const end = Math.min(shown + BATCH, tracks.length);
+    for (let i = shown; i < end; i++) frag.append(makeRow(tracks[i], i));
     tbody.append(frag);
-    setTimeout(() => more(from + BATCH), 0);
+    shown = end;
+    // Still near the end (big screen, fast scroll)? The observer won't fire again by itself.
+    requestAnimationFrame(() => { if (sentinel.isConnected && sentinel.getBoundingClientRect().top < innerHeight + 1500) more(); });
   };
-  setTimeout(() => more(FIRST), 0);
-  content.replaceChildren(el("div", { id: "selbar", hidden: "" }), el("table", {},
+  if (tracks.length > shown) {
+    const io = new IntersectionObserver((entries) => {
+      if (token !== renderToken || shown >= tracks.length) return io.disconnect();
+      if (entries.some((e) => e.isIntersecting)) more();
+    }, { rootMargin: "1500px 0px" });
+    setTimeout(() => io.observe(sentinel), 0);
+  }
+  content.replaceChildren(el("div", { id: "selbar", hidden: "" }), el("table", { class: "songs" },
     el("thead", {}, el("tr", {}, el("th", { class: "sel" }, all), ...[["track_no", "#"], ["title", "Title"], ["artist", "Artist"],
       ["album", "Album"], ["duration", "Time"], ["plays", "Plays"], ["rating", "Rating"]].map(([key, label]) => {
       if (opts.queueView) return el("th", {}, label);
@@ -443,7 +455,7 @@ function renderTracks(tracks, opts = {}) {
       });
       return th;
     }), el("th", {}))),
-    tbody),
+    tbody), sentinel,
     el("div", { class: "list-foot" }, T(`${tracks.length} songs`) + " · " + fmtLong(tracks.reduce((a, t) => a + (t.duration || 0), 0))
       + (colSort.key && !opts.queueView ? " · " + T("sorted") : "")));
 }
@@ -497,7 +509,10 @@ function editTitle(td, t) {
 function trackMenu(ev, track, index, opts) {
   document.querySelector(".menu")?.remove();
   const close = () => menu.remove();
-  const item = (label, fn) => el("button", { onclick: async () => { close(); await fn(); } }, label);
+  const item = (label, fn) => el("button", { onclick: async () => {
+    close();
+    try { await fn(); } catch (err) { alert(err.message); }
+  } }, label);
   const menu = el("div", { class: "menu" },
     item("Play next", () => { const ids = state.queue.map((t) => t.id); ids.splice(state.current + 1, 0, track.id); setQueue(ids, state.current); }),
     item("Add to queue", () => setQueue([...state.queue.map((t) => t.id), track.id], state.current)),
@@ -634,7 +649,8 @@ async function openTagger(track) {
   const card = $("#tagger-card");
   const close = () => { $("#tagger").hidden = true; card.replaceChildren(); };
   const tagging = !!state.features.tagging;
-  const cur = tagging ? await api(`/tagging/tracks/${track.id}`) : null;
+  // A file that can't be read (moved, unsupported format…) still opens the dialog, with the reason.
+  const cur = tagging ? await api(`/tagging/tracks/${track.id}`).catch((e) => ({ error: e.message })) : null;
   const tags = cur?.tags ?? {};
   const msg = el("p", { class: "hint" });
 
@@ -670,7 +686,9 @@ async function openTagger(track) {
   }
 
   // --- 1. your own edits (written to the file)
-  const edit = tagging
+  const edit = cur?.error
+    ? el("section", { class: "meta-sec" }, el("h3", {}, "✎ Edit"), el("p", { class: "error" }, T("Can't read this file's tags: ") + cur.error))
+    : tagging
     ? el("section", { class: "meta-sec" }, el("h3", {}, "✎ Edit"),
         el("p", { class: "hint" }, "Change any field; changed fields are ticked and written to the file. Every change can be reverted."),
         fieldTable({}, "manual"))
@@ -699,7 +717,7 @@ async function openTagger(track) {
 
   // --- 3. MusicBrainz lookup (online, only on click)
   let lookup;
-  if (tagging) {
+  if (tagging && !cur?.error) {
     const qTitle = el("input", { type: "text", value: tags.title ?? track.title ?? "", placeholder: "Title" });
     const qArtist = el("input", { type: "text", value: tags.artist ?? "", placeholder: "Artist" });
     const qAlbum = el("input", { type: "text", value: tags.album ?? "", placeholder: "Album (optional)" });
@@ -728,7 +746,7 @@ async function openTagger(track) {
       candBox, diffBox);
   }
 
-  const history = tagging ? await api(`/tagging/history?track_id=${track.id}`) : [];
+  const history = tagging ? await api(`/tagging/history?track_id=${track.id}`).catch(() => []) : [];
   card.replaceChildren(
     el("div", { class: "row" }, el("h2", {}, "Metadata"), el("span", { class: "hint" }, track.title ?? ""),
       ...(ON_THIS_COMPUTER ? [el("button", { onclick: () => api(`/tracks/${track.id}/reveal`, { method: "POST" }).catch((e) => alert(e.message)) }, REVEAL_LABEL)] : []),

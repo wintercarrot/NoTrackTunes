@@ -357,3 +357,13 @@ input.inline-edit { width: 100%; box-sizing: border-box; padding: 1px 4px; font:
 .meta-sec.online { border-style: dashed; }
 .menu .pl-list { display: flex; flex-direction: column; max-height: 50vh; overflow: auto; min-width: 220px; }
 .menu .pl-list button { background: transparent; text-align: left; }
+/* Song lists: fixed column widths, so the browser doesn't measure every one of thousands of rows
+   (WebKit — the Mac app — took seconds for a 6000-song library). */
+table.songs { table-layout: fixed; }
+table.songs thead th:nth-child(1) { width: 2em; }
+table.songs thead th:nth-child(2) { width: 3em; }
+table.songs thead th:nth-child(6) { width: 4.5em; }
+table.songs thead th:nth-child(7) { width: 4em; }
+table.songs thead th:nth-child(8) { width: 8.5em; }
+table.songs thead th:nth-child(9) { width: 2.8em; }
+table.songs td { max-width: none; }
