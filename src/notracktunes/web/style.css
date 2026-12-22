@@ -368,3 +368,6 @@ table.songs thead th:nth-child(8) { width: 8.5em; }
 table.songs thead th:nth-child(9) { width: 2.8em; }
 table.songs td { max-width: none; }
 .trim-audio { width: 100%; margin: 6px 0; }
+/* Shuffle / repeat: dim when off, accent colour when on */
+#controls button.mode { opacity: .45; font-size: 14px; }
+#controls button.mode.on { opacity: 1; color: var(--accent); box-shadow: inset 0 -2px 0 var(--accent); }

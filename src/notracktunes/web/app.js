@@ -2122,6 +2122,13 @@ async function editSmart(id) {
 
 // ---------- queue & playback ----------
 async function setQueue(ids, current, autoplay = false) {
+  if (autoplay && shuffleOn && ids.length > 1) {
+    // Shuffle is on: the song you picked first, the rest in random order (the original order is kept for "off").
+    state.unshuffled = ids;
+    const first = ids[current];
+    ids = [first, ...shuffled(ids.filter((_, i) => i !== current))];
+    current = 0;
+  } else if (autoplay) state.unshuffled = null;
   const q = await api("/queue", { method: "PUT", body: { track_ids: ids, current } });
   state.queue = q.tracks; state.current = q.current;
   if (autoplay) playIndex(state.current); else if (state.view === "queue") show("queue");
@@ -2323,7 +2330,47 @@ function highlightPlaying() {
   const id = state.queue[state.current]?.id;
   document.querySelectorAll("tr.track").forEach((tr, i) => tr.classList.toggle("playing", state.list[i]?.id === id));
 }
-const next = () => state.current + 1 < state.queue.length && playIndex(state.current + 1);
+// ---- shuffle & repeat (this browser; remembered) ----
+let shuffleOn = localStorage.getItem("shuffle") === "1";
+let repeatMode = localStorage.getItem("repeat") || "off";   // off | all (whole queue) | one (this song)
+function renderModes() {
+  const sh = $("#shuffle"), rp = $("#repeat");
+  sh.classList.toggle("on", shuffleOn); sh.title = T(shuffleOn ? "Shuffle: on" : "Shuffle: off");
+  rp.classList.toggle("on", repeatMode !== "off");
+  rp.textContent = repeatMode === "one" ? "🔂" : "🔁";
+  rp.title = T(repeatMode === "all" ? "Repeat: whole queue" : repeatMode === "one" ? "Repeat: this song" : "Repeat: off");
+}
+async function setShuffle(on) {
+  shuffleOn = on; localStorage.setItem("shuffle", on ? "1" : "0"); renderModes();
+  const ids = state.queue.map((t) => t.id);
+  if (ids.length < 2) return;
+  const cur = ids[state.current];
+  let order, current;
+  if (on) {
+    state.unshuffled = ids;
+    order = [cur, ...shuffled(ids.filter((_, i) => i !== state.current))]; current = 0;
+  } else {
+    // Back to the order you started with (songs added meanwhile stay, at the end).
+    const orig = (state.unshuffled ?? ids).filter((id) => ids.includes(id));
+    order = [...orig, ...ids.filter((id) => !orig.includes(id))];
+    current = Math.max(0, order.indexOf(cur));
+    state.unshuffled = null;
+  }
+  const q = await api("/queue", { method: "PUT", body: { track_ids: order, current } });
+  state.queue = q.tracks; state.current = q.current;
+  if (state.view === "queue") show("queue");
+}
+$("#shuffle").addEventListener("click", () => setShuffle(!shuffleOn).catch((e) => alert(e.message)));
+$("#repeat").addEventListener("click", () => {
+  repeatMode = repeatMode === "off" ? "all" : repeatMode === "all" ? "one" : "off";
+  localStorage.setItem("repeat", repeatMode); renderModes();
+});
+renderModes();
+
+const next = () => {
+  if (state.current + 1 < state.queue.length) return playIndex(state.current + 1);
+  if (repeatMode === "all" && state.queue.length) return playIndex(0);   // the whole queue again
+};
 const prev = () => audio.currentTime > 3 ? (audio.currentTime = 0) : playIndex(Math.max(0, state.current - 1));
 function togglePlay() {
   if (!audio.src) return playIndex(state.current);
@@ -2333,7 +2380,7 @@ function togglePlay() {
 $("#play").addEventListener("click", () => live.target ? sendCmd("toggle") : togglePlay());
 $("#next").addEventListener("click", () => live.target ? sendCmd("next") : next());
 $("#prev").addEventListener("click", () => live.target ? sendCmd("prev") : prev());
-audio.addEventListener("ended", next);
+audio.addEventListener("ended", () => (repeatMode === "one" ? playIndex(state.current) : next()));
 // Metadata → Length: a stop time ends the song early (same as reaching the end of the file).
 audio.addEventListener("timeupdate", () => {
   const t = state.queue[state.current];
