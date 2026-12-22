@@ -42,7 +42,7 @@ from .smart import Rules, SmartIn, evaluate
 
 SESSION_COOKIE = "ntt_session"
 TRACK_COLUMNS = ("id, title, artist, album, albumartist, genre, year, track_no, disc_no, duration, format, plays, "
-                 "rg_track_gain, rg_album_gain, rg_track_peak, rg_album_peak, rating, loved")
+                 "rg_track_gain, rg_album_gain, rg_track_peak, rg_album_peak, rating, loved, start_time, stop_time")
 # Fixed ORDER BY clauses (never built from user input).
 TRACK_SORTS = {
     "": "COALESCE(albumartist, artist) COLLATE NOCASE, album COLLATE NOCASE, disc_no, track_no, title COLLATE NOCASE",
@@ -236,6 +236,11 @@ class RatingsIn(BaseModel):
     track_ids: list[int] = Field(..., min_length=1, max_length=5000)
     rating: int | None = Field(None, ge=0, le=5)
     loved: bool | None = None
+
+
+class TrimIn(BaseModel):
+    start_time: float | None = Field(None, ge=0, le=100 * 3600)   # None = from the beginning
+    stop_time: float | None = Field(None, gt=0, le=100 * 3600)    # None = to the end
 
 
 class ResumeIn(BaseModel):
@@ -1471,6 +1476,38 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
         if not _rate([track_id], body.rating, body.loved):
             raise HTTPException(404, "Track not found")
         return dict(db.execute("SELECT id, rating, loved FROM tracks WHERE id = ?", (track_id,))[0])
+
+    @app.put("/api/tracks/{track_id}/trim", dependencies=auth)
+    def trim_track(track_id: int, body: TrimIn):
+        """Play only part of a song (skip an intro / a long silence). Stored in the library, the file stays as it is."""
+        start = body.start_time or None
+        stop = body.stop_time
+        if start is not None and stop is not None and stop <= start:
+            raise HTTPException(422, "The stop time must be after the start time")
+        if not db.execute("SELECT 1 FROM tracks WHERE id = ?", (track_id,)):
+            raise HTTPException(404, "Track not found")
+        db.execute("UPDATE tracks SET start_time = ?, stop_time = ? WHERE id = ?", (start, stop, track_id))
+        return {"id": track_id, "start_time": start, "stop_time": stop}
+
+    @app.post("/api/tracks/{track_id}/reveal", dependencies=auth)
+    def reveal_track(track_id: int, request: Request):
+        """Show the file in Finder / Explorer / the file manager. Only for requests from this computer."""
+        if not _from_this_computer(request):
+            raise HTTPException(403, "Only possible on the computer the library is on")
+        import subprocess
+        import sys as _sys
+        path = _track_path(track_id)
+        if _sys.platform == "darwin":
+            cmd = ["open", "-R", str(path)]
+        elif _sys.platform == "win32":
+            cmd = ["explorer", "/select," + str(path)]
+        else:
+            cmd = ["xdg-open", str(path.parent)]
+        try:
+            subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as e:
+            raise HTTPException(500, f"Could not open the file manager: {e}")
+        return {"ok": True}
 
     @app.post("/api/ratings", dependencies=auth)
     def rate_tracks(body: RatingsIn):

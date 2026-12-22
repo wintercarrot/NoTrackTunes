@@ -403,7 +403,7 @@ function renderTracks(tracks, opts = {}) {
     const tr = el("tr", { class: "track" + (t.id === playingId ? " playing" : "") },
       el("td", { class: "sel" }, box),
       el("td", { class: "num" }, String(t.track_no ?? "")),
-      el("td", {}, t.title ?? ""), el("td", {}, t.artist ?? ""), el("td", {}, t.album ?? ""),
+      titleCell(t), el("td", {}, t.artist ?? ""), el("td", {}, t.album ?? ""),
       el("td", { class: "num" }, fmtTime(t.duration)),
       el("td", { class: "num" }, t.plays ? String(t.plays) : ""),
       el("td", { class: "rate" }, ...(t.src ? [] : [loveButton(t), stars(t)])),
@@ -448,6 +448,52 @@ function renderTracks(tracks, opts = {}) {
       + (colSort.key && !opts.queueView ? " · " + T("sorted") : "")));
 }
 
+/** Title cell: click a song once to select it, click its title again to rename it (like iTunes). */
+function titleCell(t) {
+  const td = el("td", { class: "title-cell" }, t.title ?? "");
+  if (t.src) return td;
+  td.addEventListener("click", (e) => {
+    const tr = td.closest("tr");
+    if (!tr.classList.contains("focus")) {
+      document.querySelectorAll("tr.track.focus").forEach((x) => x.classList.remove("focus"));
+      tr.classList.add("focus");
+      return;
+    }
+    if (td.querySelector("input") || e.detail !== 1) return;
+    // Wait a moment: a double click plays the song instead.
+    clearTimeout(td._edit);
+    td._edit = setTimeout(() => { if (needTagging()) editTitle(td, t); }, 400);
+  });
+  td.addEventListener("dblclick", () => clearTimeout(td._edit));
+  return td;
+}
+function editTitle(td, t) {
+  const old = t.title ?? "";
+  const input = el("input", { type: "text", class: "inline-edit", value: old });
+  let done = false;
+  const finish = async (save) => {
+    if (done) return; done = true;
+    const val = input.value.trim();
+    td.replaceChildren(save && val ? val : old);
+    if (!save || !val || val === old) return;
+    try {
+      await api(`/tagging/tracks/${t.id}/apply`, { method: "POST", body: { values: { title: val }, source: "manual" } });
+      t.title = val;
+      state.queue.forEach((q) => { if (q.id === t.id) q.title = val; });
+      if (state.queue[state.current]?.id === t.id && !live.target) $("#np-title").textContent = val;
+    } catch (err) { td.replaceChildren(old); alert(T("Could not write tags: ") + err.message); }
+  };
+  input.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Enter") finish(true);
+    if (e.key === "Escape") finish(false);
+  });
+  input.addEventListener("blur", () => finish(true));
+  ["click", "dblclick"].forEach((ev) => input.addEventListener(ev, (e) => e.stopPropagation()));
+  td.replaceChildren(input);
+  input.focus(); input.select();
+}
+
 function trackMenu(ev, track, index, opts) {
   document.querySelector(".menu")?.remove();
   const close = () => menu.remove();
@@ -456,8 +502,11 @@ function trackMenu(ev, track, index, opts) {
     item("Play next", () => { const ids = state.queue.map((t) => t.id); ids.splice(state.current + 1, 0, track.id); setQueue(ids, state.current); }),
     item("Add to queue", () => setQueue([...state.queue.map((t) => t.id), track.id], state.current)),
     ...(track.src ? [] : [item("📻 Start radio from this song", () => playRadio(() => api(`/radio?track_id=${track.id}`)))]),
-    item("Edit tags / MusicBrainz…", () => needTagging() && openTagger(track)),
-    ...state.playlists.map((p) => item(`Add to “${p.name}”`, async () => { await api(`/playlists/${p.id}/tracks`, { method: "POST", body: { track_ids: [track.id] } }); loadPlaylists(); })),
+    ...(track.src ? [] : [item("ℹ Metadata…", () => openTagger(track))]),
+    ...(track.src || !ON_THIS_COMPUTER ? [] : [item(REVEAL_LABEL, () => api(`/tracks/${track.id}/reveal`, { method: "POST" }).catch((e) => alert(e.message)))]),
+    ...(state.playlists.length > 5
+      ? [el("button", { onclick: (e) => { e.stopPropagation(); close(); playlistMenu(e, [track.id]); } }, "Add to playlist ▸")]
+      : state.playlists.map((p) => item(`Add to “${p.name}”`, () => addToPlaylist(p.id, [track.id])))),
     ...(opts.playlistId ? [item("Remove from playlist", async () => {
       const ids = state.list.map((t) => t.id); ids.splice(index, 1);
       await api(`/playlists/${opts.playlistId}/tracks`, { method: "PUT", body: { track_ids: ids } }); loadPlaylists(); show("playlist", opts.playlistId);
@@ -471,6 +520,32 @@ function trackMenu(ev, track, index, opts) {
   menu.style.top = Math.min(ev.clientY, innerHeight - 40 * menu.childElementCount) + "px";
   document.body.append(menu);
   setTimeout(() => document.addEventListener("click", close, { once: true }));
+}
+
+const ON_THIS_COMPUTER = ["localhost", "127.0.0.1", "[::1]", "::1"].includes(location.hostname);
+const REVEAL_LABEL = /Mac/.test(navigator.platform) ? "Show in Finder" : /Win/.test(navigator.platform) ? "Show in Explorer" : "Show in folder";
+async function addToPlaylist(id, ids) { await api(`/playlists/${id}/tracks`, { method: "POST", body: { track_ids: ids } }); loadPlaylists(); }
+/** Many playlists: a second menu with a filter instead of one long list. */
+function playlistMenu(ev, ids) {
+  document.querySelector(".menu")?.remove();
+  const close = () => { menu.remove(); document.removeEventListener("click", outside); };
+  const outside = (e) => { if (!menu.contains(e.target)) close(); };
+  const filter = el("input", { type: "search", placeholder: "Find playlist…" });
+  const list = el("div", { class: "pl-list" });
+  const fill = () => {
+    const q = filter.value.trim().toLowerCase();
+    list.replaceChildren(...state.playlists.filter((p) => !q || p.name.toLowerCase().includes(q))
+      .map((p) => el("button", { onclick: async () => { close(); await addToPlaylist(p.id, ids); } }, p.name)));
+  };
+  filter.addEventListener("input", fill);
+  filter.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); if (e.key === "Enter") list.querySelector("button")?.click(); });
+  fill();
+  const menu = el("div", { class: "menu" }, el("small", {}, "Add to playlist"), filter, list);
+  menu.style.left = Math.min(ev.clientX, innerWidth - 240) + "px";
+  menu.style.top = Math.max(8, Math.min(ev.clientY, innerHeight - 360)) + "px";
+  document.body.append(menu);
+  filter.focus();
+  setTimeout(() => document.addEventListener("click", outside));
 }
 
 // ---------- downloads (only shown when the feature is enabled) ----------
@@ -546,72 +621,119 @@ function needTagging() {
   return false;
 }
 
+/** m:ss / h:mm:ss / seconds → seconds (null = empty). */
+function parseTime(v) {
+  v = String(v ?? "").trim();
+  if (!v) return null;
+  const parts = v.split(":").map(Number);
+  if (parts.some((x) => !Number.isFinite(x) || x < 0)) return NaN;
+  return parts.reduce((a, x) => a * 60 + x, 0);
+}
+
 async function openTagger(track) {
   const card = $("#tagger-card");
   const close = () => { $("#tagger").hidden = true; card.replaceChildren(); };
-  const cur = await api(`/tagging/tracks/${track.id}`);
-  const tags = cur.tags;
-  const qTitle = el("input", { type: "text", value: tags.title ?? track.title ?? "", placeholder: "Title" });
-  const qArtist = el("input", { type: "text", value: tags.artist ?? "", placeholder: "Artist" });
-  const qAlbum = el("input", { type: "text", value: tags.album ?? "", placeholder: "Album (optional)" });
-  const candBox = el("div"), diffBox = el("div"), msg = el("p", { class: "hint" });
+  const tagging = !!state.features.tagging;
+  const cur = tagging ? await api(`/tagging/tracks/${track.id}`) : null;
+  const tags = cur?.tags ?? {};
+  const msg = el("p", { class: "hint" });
 
-  function renderDiff(proposed, source) {
+  // A table of fields: current value → new value, only ticked ones are written.
+  function fieldTable(proposed, source, onDone) {
     const rows = cur.writable.map((f) => {
       const old = tags[f] ?? null, val = proposed[f] ?? old ?? "";
       const input = el("input", { type: "text", value: val });
       // Safe default: only pre-select fields that are empty now and would get a value.
       const box = el("input", { type: "checkbox", ...((old === null && proposed[f]) ? { checked: "" } : {}) });
       const tr = el("tr", { class: old !== null && proposed[f] != null && proposed[f] !== old ? "changed" : "" },
-        el("td", {}, FIELD_LABELS[f] ?? f), el("td", {}, old ?? "—"), el("td", {}, input), el("td", {}, box));
+        el("td", {}, FIELD_LABELS[f] ?? f), ...(source === "manual" ? [] : [el("td", {}, old ?? "—")]), el("td", {}, input), el("td", {}, box));
       input.addEventListener("input", () => { box.checked = input.value !== (old ?? ""); });
       return { f, input, box, tr };
     });
     const apply = el("button", { class: "primary", onclick: async () => {
       const values = {};
       for (const r of rows) if (r.box.checked) values[r.f] = r.input.value.trim() === "" ? null : r.input.value.trim();
-      if (!Object.keys(values).length) { msg.textContent = T("Tick at least one field to write."); return; }
+      if (!Object.keys(values).length) { msg.textContent = T(source === "manual" ? "Change a field first." : "Tick at least one field to write."); return; }
       const overwrites = Object.keys(values).filter((f) => tags[f] != null);
-      if (overwrites.length && !confirm(`This replaces existing values for: ${overwrites.map((f) => FIELD_LABELS[f] ?? f).join(", ")}.\nYou can revert it from Tag history. Continue?`)) return;
+      if (source !== "manual" && overwrites.length && !confirm(`This replaces existing values for: ${overwrites.map((f) => FIELD_LABELS[f] ?? f).join(", ")}.\nYou can revert it from Tag history. Continue?`)) return;
       try {
-        const r = await api(`/tagging/tracks/${track.id}/apply`, { method: "POST", body: { values, source } });
-        close();
-        if (r.history_id) show(state.view, state.viewArg);
+        await api(`/tagging/tracks/${track.id}/apply`, { method: "POST", body: { values, source } });
+        close(); onDone?.();
+        show(state.view, state.viewArg);
       } catch (err) { msg.textContent = T("Could not write tags: ") + err.message; }
-    } }, "Write selected tags to file");
-    diffBox.replaceChildren(
-      el("table", { class: "diff" }, el("thead", {}, el("tr", {}, el("th", {}, "Field"), el("th", {}, "Current"), el("th", {}, "New"), el("th", {}, "Write"))),
+    } }, source === "manual" ? "Save changes" : "Write ticked MusicBrainz values");
+    return el("div", {},
+      el("table", { class: "diff" }, el("thead", {}, el("tr", {}, el("th", {}, "Field"),
+        ...(source === "manual" ? [] : [el("th", {}, "Now")]), el("th", {}, source === "manual" ? "Value" : "MusicBrainz"), el("th", {}, "Write"))),
         el("tbody", {}, ...rows.map((r) => r.tr))),
-      el("p", { class: "hint" }, "Only ticked fields are written. Fields that already have a value are unticked by default. Every change can be reverted."),
       el("div", { class: "row" }, apply));
   }
 
-  async function search() {
-    candBox.replaceChildren(el("p", { class: "hint" }, "Searching MusicBrainz…"));
-    diffBox.replaceChildren();
+  // --- 1. your own edits (written to the file)
+  const edit = tagging
+    ? el("section", { class: "meta-sec" }, el("h3", {}, "✎ Edit"),
+        el("p", { class: "hint" }, "Change any field; changed fields are ticked and written to the file. Every change can be reverted."),
+        fieldTable({}, "manual"))
+    : el("section", { class: "meta-sec" }, el("h3", {}, "✎ Edit"),
+        el("p", { class: "hint" }, "Editing writes to your music files and needs the feature “Tagging”."),
+        el("button", { onclick: () => { close(); needTagging(); } }, "Turn on Tagging…"));
+
+  // --- 2. playback start/stop (library only, the file stays as it is)
+  const fmtIn = (v) => (v == null ? "" : fmtTime(v));
+  const startIn = el("input", { type: "text", value: fmtIn(track.start_time), placeholder: "0:00", size: "7" });
+  const stopIn = el("input", { type: "text", value: fmtIn(track.stop_time), placeholder: fmtTime(track.duration) || "end", size: "7" });
+  const trimMsg = el("span", { class: "hint" });
+  const saveTrim = el("button", { onclick: async () => {
+    const start = parseTime(startIn.value), stop = parseTime(stopIn.value);
+    if (Number.isNaN(start) || Number.isNaN(stop)) { trimMsg.textContent = T("Use m:ss, e.g. 1:05"); return; }
     try {
-      const r = await api(`/tagging/tracks/${track.id}/lookup`, { method: "POST",
-        body: { title: qTitle.value, artist: qArtist.value, album: qAlbum.value } });
-      if (!r.candidates.length) return candBox.replaceChildren(el("p", { class: "hint" }, "No matches. Try editing the search fields."));
-      const buttons = r.candidates.map((c) => {
-        const b = el("button", { class: "cand", onclick: () => {
-          buttons.forEach((x) => x.classList.remove("selected")); b.classList.add("selected"); renderDiff(c.tags, "musicbrainz");
-        } }, `${c.tags.title ?? "?"} — ${c.tags.artist ?? "?"} `,
-          el("small", {}, `${c.label ?? "no release"} · match ${c.score ?? "?"}% · ${Object.keys(c.changes).length} change(s)`));
-        return b;
-      });
-      candBox.replaceChildren(...buttons);
-    } catch (err) { candBox.replaceChildren(el("p", { class: "error" }, err.message)); }
+      const r = await api(`/tracks/${track.id}/trim`, { method: "PUT", body: { start_time: start, stop_time: stop } });
+      for (const x of [track, ...state.queue, ...(state.list ?? [])]) if (x?.id === track.id) { x.start_time = r.start_time; x.stop_time = r.stop_time; }
+      trimMsg.textContent = T("Saved");
+    } catch (err) { trimMsg.textContent = err.message; }
+  } }, "Save");
+  const playback = el("section", { class: "meta-sec" }, el("h3", {}, "▶ Length"),
+    el("p", { class: "hint" }, "Play only part of the song, e.g. skip a long intro or the silence at the end. Your file is not changed."),
+    el("div", { class: "row" }, el("label", {}, "Start ", startIn), el("label", {}, "Stop ", stopIn), saveTrim,
+      el("button", { onclick: () => { startIn.value = ""; stopIn.value = ""; saveTrim.click(); } }, "Whole song"), trimMsg));
+
+  // --- 3. MusicBrainz lookup (online, only on click)
+  let lookup;
+  if (tagging) {
+    const qTitle = el("input", { type: "text", value: tags.title ?? track.title ?? "", placeholder: "Title" });
+    const qArtist = el("input", { type: "text", value: tags.artist ?? "", placeholder: "Artist" });
+    const qAlbum = el("input", { type: "text", value: tags.album ?? "", placeholder: "Album (optional)" });
+    const candBox = el("div"), diffBox = el("div");
+    const search = async () => {
+      candBox.replaceChildren(el("p", { class: "hint" }, "Searching MusicBrainz…"));
+      diffBox.replaceChildren();
+      try {
+        const r = await api(`/tagging/tracks/${track.id}/lookup`, { method: "POST",
+          body: { title: qTitle.value, artist: qArtist.value, album: qAlbum.value } });
+        if (!r.candidates.length) return candBox.replaceChildren(el("p", { class: "hint" }, "No matches. Try editing the search fields."));
+        const buttons = r.candidates.map((c) => {
+          const b = el("button", { class: "cand", onclick: () => {
+            buttons.forEach((x) => x.classList.remove("selected")); b.classList.add("selected");
+            diffBox.replaceChildren(fieldTable(c.tags, "musicbrainz"));
+          } }, `${c.tags.title ?? "?"} — ${c.tags.artist ?? "?"} `,
+            el("small", {}, `${c.label ?? "no release"} · match ${c.score ?? "?"}% · ${Object.keys(c.changes).length} change(s)`));
+          return b;
+        });
+        candBox.replaceChildren(...buttons);
+      } catch (err) { candBox.replaceChildren(el("p", { class: "error" }, err.message)); }
+    };
+    lookup = el("section", { class: "meta-sec online" }, el("h3", {}, "🌐 Look up on MusicBrainz"),
+      el("p", { class: "hint" }, "Online: sends only the title, artist and album below to musicbrainz.org, and only when you click Search. Pick a match to see its values next to yours."),
+      el("div", { class: "row" }, qTitle, qArtist, qAlbum, el("button", { onclick: search }, "Search")),
+      candBox, diffBox);
   }
 
-  const history = await api(`/tagging/history?track_id=${track.id}`);
+  const history = tagging ? await api(`/tagging/history?track_id=${track.id}`) : [];
   card.replaceChildren(
-    el("div", { class: "row" }, el("h2", {}, "Edit tags"), el("span", { class: "hint" }, track.title ?? ""),
+    el("div", { class: "row" }, el("h2", {}, "Metadata"), el("span", { class: "hint" }, track.title ?? ""),
+      ...(ON_THIS_COMPUTER ? [el("button", { onclick: () => api(`/tracks/${track.id}/reveal`, { method: "POST" }).catch((e) => alert(e.message)) }, REVEAL_LABEL)] : []),
       el("button", { onclick: close }, "Close")),
-    el("p", { class: "hint" }, "🌐 Searching sends the title, artist and album below to musicbrainz.org. Nothing else is sent."),
-    el("div", { class: "row" }, qTitle, qArtist, qAlbum, el("button", { onclick: search }, "Search MusicBrainz"),
-      el("button", { onclick: () => { candBox.replaceChildren(); renderDiff({}, "manual"); } }, "Edit manually")),
-    candBox, diffBox, msg,
+    edit, playback, ...(lookup ? [lookup] : []), msg,
     ...(history.length ? [el("h4", {}, "History for this track"), historyTable(history, () => { close(); openTagger(track); })] : []));
   $("#tagger").hidden = false;
 }
@@ -640,7 +762,7 @@ async function showTagHistory() {
     await api("/tagging/history/clear", { method: "POST" }); showTagHistory();
   } }, "Clear history"));
   $("#content").replaceChildren(list.length ? historyTable(list, () => showTagHistory())
-    : el("p", { class: "empty" }, "No tag changes yet. Use “Edit tags” from a track’s ⋯ menu."));
+    : el("p", { class: "empty" }, "No tag changes yet. Use “Metadata…” from a song’s ⋯ menu."));
 }
 $("#tagger").addEventListener("click", (e) => { if (e.target.id === "tagger") { $("#tagger").hidden = true; } });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("#tagger").hidden = true; });
@@ -2066,6 +2188,7 @@ function playIndex(i, startAt = 0, autoplay = true) {
   if (!linked) startListen(t); else listen.track = null;   // plays of linked songs count on their own device
   saveResume();
   if (t.episode && !startAt && t.position) startAt = t.position;
+  if (!startAt && t.start_time) startAt = t.start_time;   // Metadata → Length: skip the intro
   rgFactor = gainFor(t); applyVolume();
   audio.src = t.src ?? `/api/tracks/${t.id}/stream`;
   if (startAt > 0) audio.addEventListener("loadedmetadata", () => { audio.currentTime = startAt; }, { once: true });
@@ -2142,6 +2265,13 @@ $("#play").addEventListener("click", () => live.target ? sendCmd("toggle") : tog
 $("#next").addEventListener("click", () => live.target ? sendCmd("next") : next());
 $("#prev").addEventListener("click", () => live.target ? sendCmd("prev") : prev());
 audio.addEventListener("ended", next);
+// Metadata → Length: a stop time ends the song early (same as reaching the end of the file).
+audio.addEventListener("timeupdate", () => {
+  const t = state.queue[state.current];
+  if (t?.stop_time && !audio.paused && audio.currentTime >= t.stop_time && !t.src) {
+    audio.pause(); audio.dispatchEvent(new Event("ended"));
+  }
+});
 audio.addEventListener("play", () => ($("#play").textContent = T("⏸")));
 audio.addEventListener("pause", () => ($("#play").textContent = T("▶")));
 audio.addEventListener("timeupdate", () => {
@@ -2305,7 +2435,7 @@ function selectionBar(opts) {
       if (!e.target.value) return;
       await api(`/playlists/${e.target.value}/tracks`, { method: "POST", body: { track_ids: ids() } }); loadPlaylists(); e.target.value = "";
     } }, el("option", { value: "" }, "Add to playlist…"), ...state.playlists.map((p) => el("option", { value: p.id }, p.name)))] : []),
-    el("button", { onclick: () => needTagging() && openBulkEdit(ids()) }, "✎ Edit tags…"),
+    el("button", { onclick: () => needTagging() && openBulkEdit(ids()) }, "ℹ Metadata…"),
     el("button", { onclick: () => openRename(ids()) }, "Rename files…"),
     el("button", { class: "small", onclick: () => show(state.view, state.viewArg) }, "✕"));
   void opts;
@@ -2328,7 +2458,7 @@ function openBulkEdit(ids) {
     inputs[f] = [tick, input];
     return el("label", { class: "toggle-line" }, tick, el("span", {}, label), input);
   });
-  const close = dialog(`Edit tags of ${ids.length} songs`, msg, ...rows,
+  const close = dialog(`Metadata of ${ids.length} songs`, msg, ...rows,
     el("div", { class: "row" },
       el("button", { class: "primary", onclick: async () => {
         const values = Object.fromEntries(Object.entries(inputs).filter(([, [t]]) => t.checked).map(([f, [, i]]) => [f, i.value.trim() || null]));
@@ -2389,7 +2519,7 @@ async function showChanges() {
         b.reverted >= b.songs ? el("small", { class: "hint" }, "undone") : el("button", { class: "small", onclick: async () => {
           const r = await api(`/tagging/batches/${b.batch}/revert`, { method: "POST", body: { force: false } });
           alert(`${r.reverted} songs restored${r.errors.length ? `; ${r.errors.length} changed since (use Tag history to force)` : ""}.`); showChanges();
-        } }, "Undo")))) : el("p", { class: "hint" }, "None yet. Select songs (tick boxes) → Edit tags…")),
+        } }, "Undo")))) : el("p", { class: "hint" }, "None yet. Select songs (tick boxes) → Metadata…")),
     el("section", { class: "card-sec" }, el("h4", {}, "File renames"),
       renames.length ? el("ul", { class: "health" }, ...renames.map((b) => el("li", {}, `${when(b.at)} · ${b.files} files  `,
         b.undone >= b.files ? el("small", { class: "hint" }, "undone") : el("button", { class: "small", onclick: async () => {
@@ -2430,7 +2560,7 @@ async function findCovers(albums) {
       clearInterval(poll);
       if (s.saved) bumpCovers();
       if (!s.total) p.textContent = T(albums ? "This album already has a cover (in a song or as an image in its folder)." : "All albums already have a cover.");
-      else if (s.saved < s.total) p.append(el("br"), el("span", { class: "hint" }, "Not found? Check the album and artist name (Edit tags), or use “Choose cover image…” on the album page."));
+      else if (s.saved < s.total) p.append(el("br"), el("span", { class: "hint" }, "Not found? Check the album and artist name (Metadata), or use “Choose cover image…” on the album page."));
       p.append(el("br"), el("button", { onclick: () => { close(); show(state.view, state.viewArg); } }, "Done"));
     }
   }, 1500);

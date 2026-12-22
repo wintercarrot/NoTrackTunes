@@ -107,6 +107,10 @@ class Database:
                           ("rated_at", "REAL")):
             if col not in cols:
                 self._conn.execute(f"ALTER TABLE tracks ADD COLUMN {col} {decl}")
+        # Start/stop time (like iTunes "Options"): playback skips the part before/after; the file is not changed.
+        for col in ("start_time", "stop_time"):
+            if col not in cols:
+                self._conn.execute(f"ALTER TABLE tracks ADD COLUMN {col} REAL")
         # Remembered position for long tracks (audiobooks, mixes, podcasts in the library).
         self._conn.execute("CREATE TABLE IF NOT EXISTS resume ("
                            "track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE, "

@@ -14,7 +14,7 @@ from .db import Database
 from .search import fold
 
 COLUMNS = ("id, title, artist, album, albumartist, genre, year, track_no, disc_no, duration, format, plays, "
-           "rg_track_gain, rg_album_gain, rg_track_peak, rg_album_peak, rating, loved")
+           "rg_track_gain, rg_album_gain, rg_track_peak, rg_album_peak, rating, loved, start_time, stop_time")
 SESSION = 30 * 60
 
 

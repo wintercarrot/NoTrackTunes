@@ -58,6 +58,23 @@ def test_ratings_and_smart_rule(tmp_path, lib):
     assert db.execute("SELECT rating FROM tracks WHERE id = ?", (a1,))[0]["rating"] == 5
 
 
+def test_trim_start_stop_and_reveal_guard(tmp_path, lib):
+    c, db = app_for(tmp_path, lib)
+    a1 = tid(db, "Song A1")
+    assert c.put(f"/api/tracks/{a1}/trim", json={"start_time": 1.5, "stop_time": 3}).json() == \
+        {"id": a1, "start_time": 1.5, "stop_time": 3}
+    assert c.put(f"/api/tracks/{a1}/trim", json={"start_time": 4, "stop_time": 3}).status_code == 422
+    assert c.put("/api/tracks/999999/trim", json={}).status_code == 404
+    t = next(t for t in c.get("/api/tracks").json() if t["id"] == a1)
+    assert (t["start_time"], t["stop_time"]) == (1.5, 3)
+    db.execute("UPDATE tracks SET mtime_ns = 0")
+    scan_library(db, (lib,))   # a rescan keeps it
+    assert db.execute("SELECT start_time FROM tracks WHERE id = ?", (a1,))[0]["start_time"] == 1.5
+    assert c.put(f"/api/tracks/{a1}/trim", json={"start_time": 0, "stop_time": None}).json()["start_time"] is None
+    # the test client isn't on loopback: no file manager is opened for other devices
+    assert c.post(f"/api/tracks/{a1}/reveal").status_code == 403
+
+
 def test_ratings_sync_between_devices(tmp_path):
     shared = tmp_path / "shared"
     a, b = Device(tmp_path, "laptop", shared), Device(tmp_path, "phone", shared)

@@ -346,3 +346,14 @@ th.sortable:hover, th.sorted { color: var(--text); }
   body.ml #output-wrap #volume { width: 56px; }
   body.ml #lyrics-btn { display: none; }
 }
+
+/* Song list: a clicked row is "focused"; clicking its title again renames it. */
+tr.track.focus td { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+tr.track.focus td.title-cell { cursor: text; }
+input.inline-edit { width: 100%; box-sizing: border-box; padding: 1px 4px; font: inherit; }
+/* Metadata dialog: own edits, length, online lookup clearly apart */
+.meta-sec { border: 1px solid var(--row); border-radius: 8px; padding: 8px 12px; margin: 10px 0; }
+.meta-sec h3 { margin: 2px 0 4px; font-size: 14px; }
+.meta-sec.online { border-style: dashed; }
+.menu .pl-list { display: flex; flex-direction: column; max-height: 50vh; overflow: auto; min-width: 220px; }
+.menu .pl-list button { background: transparent; text-align: left; }
