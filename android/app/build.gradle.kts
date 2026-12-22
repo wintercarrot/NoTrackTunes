@@ -14,8 +14,8 @@ android {
         applicationId = "app.notracktunes"
         minSdk = 26
         targetSdk = 37
-        versionCode = 11
-        versionName = "0.2.9"
+        versionCode = 12
+        versionName = "0.2.10"
     }
 
     // Release signing: env vars (CI) or android/keystore.properties (local, gitignored). Never commit keys.
