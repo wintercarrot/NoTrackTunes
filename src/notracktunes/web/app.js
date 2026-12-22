@@ -564,6 +564,30 @@ function playlistMenu(ev, ids) {
 }
 
 // ---------- downloads (only shown when the feature is enabled) ----------
+// ---------- previews (download results): one clip at a time, outside the main player ----------
+const previewAudio = new Audio();
+let previewBtn = null, previewEnd = 0;
+function stopPreview() { previewAudio.pause(); if (previewBtn) previewBtn.textContent = "▶"; previewBtn = null; }
+previewAudio.addEventListener("ended", stopPreview);
+previewAudio.addEventListener("timeupdate", () => { if (previewBtn && previewAudio.currentTime >= previewEnd) stopPreview(); });
+/** ▶ for a search result: 30 seconds from about a third into the song, streamed through the engine. */
+function previewButton(src, duration) {
+  const b = el("button", { class: "show", title: "Listen to 30 seconds" }, "▶");
+  b.addEventListener("click", () => {
+    if (previewBtn === b) return stopPreview();
+    stopPreview();
+    if (!audio.paused) audio.pause();
+    previewBtn = b; b.textContent = "…";
+    const start = Math.min(Math.max((duration || 0) * 0.3, 0), 90);
+    previewEnd = start + 30;
+    previewAudio.src = src;
+    if (start) previewAudio.addEventListener("loadedmetadata", () => { previewAudio.currentTime = start; }, { once: true });
+    previewAudio.play().then(() => { if (previewBtn === b) b.textContent = "⏸"; })
+      .catch(() => { if (previewBtn === b) { b.textContent = "⚠"; b.title = T("No preview for this one"); previewBtn = null; } });
+  });
+  return b;
+}
+
 async function showDownloads(arg) {
   $("#view-title").textContent = T("Downloads");
   const providers = await api("/downloads/providers");
@@ -578,7 +602,9 @@ async function showDownloads(arg) {
     try {
       const rs = await api(`/downloads/search?${new URLSearchParams({ provider: select.value, q: input.value })}`);
       if (!rs.length) return results.replaceChildren(el("p", { class: "empty" }, "No results."));
+      const canPreview = providers.find((p) => p.name === select.value)?.preview;
       results.replaceChildren(el("table", {}, el("tbody", {}, ...rs.map((r) => el("tr", { class: "track" },
+        el("td", { class: "act" }, canPreview ? previewButton(`/api/downloads/preview?${new URLSearchParams({ provider: r.provider, ref: r.ref })}`, r.duration) : ""),
         el("td", {}, r.title), el("td", {}, r.artist ?? ""), el("td", { class: "num" }, fmtTime(r.duration)),
         el("td", { class: "act" }, el("button", { class: "show", onclick: async (ev) => {
           ev.target.disabled = true;
@@ -647,7 +673,7 @@ function parseTime(v) {
 
 async function openTagger(track) {
   const card = $("#tagger-card");
-  const close = () => { $("#tagger").hidden = true; card.replaceChildren(); };
+  const close = () => { card.querySelectorAll("audio").forEach((a) => a.pause()); $("#tagger").hidden = true; card.replaceChildren(); };
   const tagging = !!state.features.tagging;
   // A file that can't be read (moved, unsupported format…) still opens the dialog, with the reason.
   const cur = tagging ? await api(`/tagging/tracks/${track.id}`).catch((e) => ({ error: e.message })) : null;
@@ -697,7 +723,7 @@ async function openTagger(track) {
         el("button", { onclick: () => { close(); needTagging(); } }, "Turn on Tagging…"));
 
   // --- 2. playback start/stop (library only, the file stays as it is)
-  const fmtIn = (v) => (v == null ? "" : fmtTime(v));
+  const fmtIn = (v) => { if (v == null) return ""; const m = Math.floor(v / 60), sec = v - m * 60; return `${m}:${sec < 10 ? "0" : ""}${Number.isInteger(sec) ? sec : sec.toFixed(1)}`; };
   const startIn = el("input", { type: "text", value: fmtIn(track.start_time), placeholder: "0:00", size: "7" });
   const stopIn = el("input", { type: "text", value: fmtIn(track.stop_time), placeholder: fmtTime(track.duration) || "end", size: "7" });
   const trimMsg = el("span", { class: "hint" });
@@ -710,9 +736,33 @@ async function openTagger(track) {
       trimMsg.textContent = T("Saved");
     } catch (err) { trimMsg.textContent = err.message; }
   } }, "Save");
+  // Listen and place start/stop exactly: its own little player (the main player pauses).
+  const ear = el("audio", { controls: "", preload: "none", class: "trim-audio" });
+  ear.src = `/api/tracks/${track.id}/stream`;
+  ear.addEventListener("play", () => { if (!audio.paused) audio.pause(); });
+  const precise = (v) => { const m = Math.floor(v / 60), sec = v - m * 60; return `${m}:${sec < 10 ? "0" : ""}${sec.toFixed(1)}`; };
+  const valOf = (input, dflt) => { const v = parseTime(input.value); return v == null || Number.isNaN(v) ? dflt : v; };
+  let stopAt = null;
+  ear.addEventListener("timeupdate", () => { if (stopAt != null && ear.currentTime >= stopAt) { ear.pause(); stopAt = null; } });
+  const hear = (from, until) => { stopAt = until; ear.currentTime = Math.max(0, from); ear.play().catch(() => {}); };
+  const nudge = (input, d, dflt) => { input.value = precise(Math.max(0, valOf(input, dflt) + d)); };
+  const end = track.duration || 0;
   const playback = el("section", { class: "meta-sec" }, el("h3", {}, "▶ Length"),
-    el("p", { class: "hint" }, "Play only part of the song, e.g. skip a long intro or the silence at the end. Your file is not changed."),
-    el("div", { class: "row" }, el("label", {}, "Start ", startIn), el("label", {}, "Stop ", stopIn), saveTrim,
+    el("p", { class: "hint" }, "Play only part of the song, e.g. skip a long intro or the silence at the end. Your file is not changed. Listen below and set the start and stop where you hear them."),
+    ear,
+    el("div", { class: "row" },
+      el("button", { onclick: () => { startIn.value = precise(ear.currentTime); } }, "⇤ Start here"),
+      el("button", { onclick: () => { stopIn.value = precise(ear.currentTime); } }, "Stop here ⇥"),
+      el("button", { onclick: () => { const st = valOf(startIn, 0); hear(st, st + 8); } }, "▶ Hear the start"),
+      el("button", { onclick: () => { const sp = valOf(stopIn, end); hear(sp - 8, sp); } }, "▶ Hear the end")),
+    el("div", { class: "row" },
+      el("label", {}, "Start ", startIn),
+      el("button", { class: "small", onclick: () => nudge(startIn, -0.5, 0) }, "−0.5 s"),
+      el("button", { class: "small", onclick: () => nudge(startIn, 0.5, 0) }, "+0.5 s"),
+      el("label", {}, "Stop ", stopIn),
+      el("button", { class: "small", onclick: () => nudge(stopIn, -0.5, end) }, "−0.5 s"),
+      el("button", { class: "small", onclick: () => nudge(stopIn, 0.5, end) }, "+0.5 s")),
+    el("div", { class: "row" }, saveTrim,
       el("button", { onclick: () => { startIn.value = ""; stopIn.value = ""; saveTrim.click(); } }, "Whole song"), trimMsg));
 
   // --- 3. MusicBrainz lookup (online, only on click)
@@ -782,8 +832,9 @@ async function showTagHistory() {
   $("#content").replaceChildren(list.length ? historyTable(list, () => showTagHistory())
     : el("p", { class: "empty" }, "No tag changes yet. Use “Metadata…” from a song’s ⋯ menu."));
 }
-$("#tagger").addEventListener("click", (e) => { if (e.target.id === "tagger") { $("#tagger").hidden = true; } });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("#tagger").hidden = true; });
+const hideTagger = () => { $("#tagger-card").querySelectorAll("audio").forEach((a) => a.pause()); $("#tagger").hidden = true; };
+$("#tagger").addEventListener("click", (e) => { if (e.target.id === "tagger") hideTagger(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideTagger(); });
 
 // ---------- scrobbling (only active when the feature is enabled) ----------
 // Counts real listening time (seeking doesn't count) and reports once the

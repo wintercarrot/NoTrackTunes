@@ -136,6 +136,23 @@ class YtDlpProvider(DownloadProvider):
                         "duration": float(dur) if isinstance(dur, (int, float)) else None})
         return out, _clean(data.get("title"), 200)
 
+    def preview(self, ref: str) -> tuple[str, str]:
+        """Direct address of the song's audio (AAC/M4A if there is one) for listening before downloading.
+        The engine relays it, so the browser never talks to YouTube itself. Returns (url, mime type)."""
+        if not _VIDEO_ID.match(ref):
+            raise ProviderError("Invalid video id")
+        proc = self._exec(["-f", "bestaudio[ext=m4a]/bestaudio", "--print", "urls", "--print", "ext", "--",
+                           f"https://www.youtube.com/watch?v={ref}"], timeout=SEARCH_TIMEOUT)
+        lines = [x.strip() for x in proc.stdout.splitlines() if x.strip()]
+        url = next((x for x in lines if x.startswith("https://")), None)
+        ext = next((x for x in lines if re.fullmatch(r"[a-z0-9]{2,5}", x)), "m4a")
+        if not url:
+            raise ProviderError("No preview for this one")
+        from urllib.parse import urlparse
+        if not (urlparse(url).hostname or "").endswith(".googlevideo.com"):
+            raise ProviderError("Unexpected preview address")
+        return url, {"m4a": "audio/mp4", "webm": "audio/webm", "mp3": "audio/mpeg", "opus": "audio/ogg"}.get(ext, "audio/mp4")
+
     def download(self, result: SearchResult, dest_dir: Path) -> list[Path]:
         if not _VIDEO_ID.match(result.ref):
             raise ProviderError("Invalid video id")

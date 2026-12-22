@@ -1,6 +1,13 @@
 // German texts for the web interface (keys = the English texts in app.js / index.html).
 const I18N_DE = {
   words: {
+ "Listen to 30 seconds": "30 Sekunden anhören",
+ "No preview for this one": "Keine Hörprobe verfügbar",
+ "Play only part of the song, e.g. skip a long intro or the silence at the end. Your file is not changed. Listen below and set the start and stop where you hear them.": "Nur einen Teil des Titels abspielen, z. B. ein langes Intro oder die Stille am Ende überspringen. Deine Datei bleibt unverändert. Hör unten rein und setze Start und Stopp dort, wo du sie hörst.",
+ "⇤ Start here": "⇤ Start hier",
+ "Stop here ⇥": "Stopp hier ⇥",
+ "▶ Hear the start": "▶ Anfang anhören",
+ "▶ Hear the end": "▶ Ende anhören",
  "Can't read this file's tags: ": "Die Tags dieser Datei lassen sich nicht lesen: ",
  "ℹ Metadata…": "ℹ Metadaten…",
  "Metadata": "Metadaten",

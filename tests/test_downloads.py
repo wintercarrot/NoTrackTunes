@@ -177,3 +177,42 @@ def test_ytdlp_playlist_argv_and_url_checks():
                 p.playlist(bad)
     finally:
         y._base_cmd = y_base
+
+
+def test_preview_is_relayed_with_ranges(tmp_path, monkeypatch):
+    class P(FakeProvider):
+        name = "clips"
+        calls = 0
+
+        def preview(self, ref):
+            P.calls += 1
+            return "https://rr1.googlevideo.com/x", "audio/mp4"
+
+    class Resp:
+        status = 206
+        headers = {"Content-Length": "4", "Content-Range": "bytes 0-3/10"}
+
+        def __init__(self): self.data = [b"abcd", b""]
+        def read(self, n): return self.data.pop(0)
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+
+    seen = {}
+
+    def fake_open(url, service, headers=None, timeout=20):
+        seen["url"], seen["headers"] = url, headers
+        return Resp()
+    import notracktunes.net as net
+    monkeypatch.setattr(net, "open_url", fake_open)
+    lib = tmp_path / "lib"; lib.mkdir()
+    cfg = Config(library_paths=(lib,), data_dir=tmp_path / "data", features=Features(downloads=True, watch_folders=False))
+    with TestClient(create_app(cfg, Database(":memory:"), providers={"clips": P(), "fake": FakeProvider()})) as c:
+        assert {p["name"]: p["preview"] for p in c.get("/api/downloads/providers").json()} == {"clips": True, "fake": False}
+        r = c.get("/api/downloads/preview", params={"provider": "clips", "ref": "abc"}, headers={"Range": "bytes=0-3"})
+        assert r.status_code == 206 and r.content == b"abcd" and r.headers["content-range"] == "bytes 0-3/10"
+        assert seen["headers"] == {"Range": "bytes=0-3"} and r.headers["content-type"] == "audio/mp4"
+        c.get("/api/downloads/preview", params={"provider": "clips", "ref": "abc"}, headers={"Range": "x; evil"})
+        # address reused; odd Range headers are replaced by a capped range from the start
+        assert P.calls == 1 and seen["headers"] == {"Range": f"bytes=0-{4 * 1024**2 - 1}"}
+        assert c.get("/api/downloads/preview", params={"provider": "clips", "ref": "../x"}).status_code == 422
+        assert c.get("/api/downloads/preview", params={"provider": "fake", "ref": "abc"}).status_code == 404

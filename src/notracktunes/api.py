@@ -1315,7 +1315,7 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
 
         @app.get("/api/downloads/providers", dependencies=auth)
         def dl_providers():
-            return [{"name": p.name, "label": p.label, "available": p.available()}
+            return [{"name": p.name, "label": p.label, "available": p.available(), "preview": hasattr(p, "preview")}
                     for p in downloads.providers.values()]
 
         @app.get("/api/downloads/search", dependencies=auth)
@@ -1324,6 +1324,64 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
                 return [r.to_dict() for r in downloads.search(provider, q[:500], limit)]
             except ProviderError as e:
                 raise HTTPException(502, str(e))
+
+        _preview_urls: dict[str, tuple[float, str, str]] = {}   # "provider:ref" -> (expires, url, mime)
+
+        @app.get("/api/downloads/preview", dependencies=auth)
+        def dl_preview(provider: str, ref: str, request: Request):
+            """Listen to a search result before downloading: the engine streams it through (seeking works),
+            so the browser never contacts the source and nothing is saved."""
+            import re as _re
+            import time as _time
+            from starlette.responses import StreamingResponse
+            from .net import NetError, open_url
+            prov = downloads.providers.get(provider)
+            if prov is None or not hasattr(prov, "preview"):
+                raise HTTPException(404, "No preview for this source")
+            if not _re.fullmatch(r"[A-Za-z0-9_-]{1,64}", ref):
+                raise HTTPException(422, "Invalid reference")
+            key = f"{provider}:{ref}"
+            hit = _preview_urls.get(key)
+            if hit is None or hit[0] < _time.time():
+                try:
+                    url, mime = prov.preview(ref)
+                except ProviderError as e:
+                    raise HTTPException(502, str(e))
+                if len(_preview_urls) > 200:
+                    _preview_urls.clear()
+                hit = _preview_urls[key] = (_time.time() + 20 * 60, url, mime)
+            rng = request.headers.get("range") or "bytes=0-"
+            m = _re.fullmatch(r"bytes=(\d+)-(\d*)", rng)
+            # YouTube sometimes refuses open-ended or huge ranges: ask for at most 4 MB at a time (the
+            # browser simply asks for the next part as it plays).
+            a = int(m.group(1)) if m else 0
+            b = min(int(m.group(2)), a + 4 * 1024**2 - 1) if m and m.group(2) else a + 4 * 1024**2 - 1
+            hdrs = {"Range": f"bytes={a}-{b}"}
+            resp = None
+            for attempt in range(2):
+                _, url, mime = hit
+                try:
+                    resp = open_url(url, service="YouTube", headers=hdrs, timeout=20)
+                    break
+                except NetError as e:
+                    _preview_urls.pop(key, None)
+                    if attempt:
+                        raise HTTPException(502, str(e))
+                    try:   # the address may have expired or been refused: get a fresh one
+                        url, mime = prov.preview(ref)
+                    except ProviderError as e2:
+                        raise HTTPException(502, str(e2))
+                    hit = _preview_urls[key] = (_time.time() + 20 * 60, url, mime)
+            out = {"Accept-Ranges": "bytes", "Cache-Control": "no-store"}
+            for h in ("Content-Length", "Content-Range"):
+                if resp.headers.get(h):
+                    out[h] = resp.headers[h]
+
+            def body():
+                with resp:
+                    while chunk := resp.read(64 * 1024):
+                        yield chunk
+            return StreamingResponse(body(), status_code=resp.status, media_type=mime, headers=out)
 
         @app.get("/api/downloads", dependencies=auth)
         def dl_list():
