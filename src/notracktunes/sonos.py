@@ -378,6 +378,8 @@ class SonosPlayer:
                 self.error = None
         except SonosError as e:
             self.error = str(e)
+        except Exception as e:   # missing file, network trouble…: show it instead of silently keeping the old song
+            self.error = getattr(e, "detail", None) or str(e) or type(e).__name__
         self.hub.local_state_changed(self)
 
     def _play(self) -> None:

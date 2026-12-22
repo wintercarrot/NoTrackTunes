@@ -2055,6 +2055,13 @@ function playIndex(i, startAt = 0, autoplay = true) {
   }
   state.current = i;
   const t = state.queue[i];
+  if (live.target && !t.src) {
+    // Another device is picked: the song plays there (shared queue on the server), not in this browser.
+    if (!audio.paused) audio.pause();
+    api("/queue", { method: "PUT", body: { track_ids: state.queue.map((x) => x.id), current: i } })
+      .then(() => sendCmd("load", { queue_index: i, position: startAt, autoplay })).catch((e) => console.error(e));
+    return;
+  }
   const linked = !!t.src;   // a song from a linked device or a podcast episode, streamed through this engine
   if (!linked) startListen(t); else listen.track = null;   // plays of linked songs count on their own device
   saveResume();
