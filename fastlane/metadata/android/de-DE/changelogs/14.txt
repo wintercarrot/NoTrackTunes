@@ -1,0 +1,4 @@
+Musik auf dem Handy herunterladen, mit oder ohne Server (aus, bis du es einschaltest), mit Vorschau, Tags und Cover.
+Server-Downloads: Dateiformat wählbar (z. B. für Apple Music) und automatische Tags.
+Server-Funktionen ein-/ausschalten, Tag-Änderungen rückgängig machen und alle Server-Werkzeuge in der App.
+Behoben: Die Weboberfläche öffnet auf per QR-Code gekoppelten Handys angemeldet und in voller Höhe.

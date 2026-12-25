@@ -14,8 +14,8 @@ android {
         applicationId = "app.notracktunes"
         minSdk = 26
         targetSdk = 37
-        versionCode = 13
-        versionName = "0.2.11"
+        versionCode = 14
+        versionName = "0.2.12"
     }
 
     // Release signing: env vars (CI) or android/keystore.properties (local, gitignored). Never commit keys.
@@ -48,6 +48,7 @@ android {
         }
     }
     compileOptions {
+        isCoreLibraryDesugaringEnabled = true   // NewPipeExtractor uses newer Java APIs than Android 8 has
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -74,5 +75,7 @@ dependencies {
     implementation(libs.datastore)
     implementation(libs.work)
     implementation(libs.zxing)  // QR pairing (Apache-2.0, no Google services)
+    implementation(libs.newpipe.extractor)  // downloads without a server (GPL-3.0, no Google services)
+    coreLibraryDesugaring(libs.desugar)
     testImplementation(libs.junit)
 }

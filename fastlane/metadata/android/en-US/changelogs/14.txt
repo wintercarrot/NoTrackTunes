@@ -1,0 +1,4 @@
+Download music on the phone, with or without a server (off until you turn it on), with preview, tags and cover.
+Server downloads: choose the file format (e.g. for Apple Music) and get tags automatically.
+Turn server features on or off, undo tag changes and open all server tools from the app.
+Fixed: the web interface now opens signed in on phones paired by QR code, and at full height.
