@@ -25,7 +25,7 @@ class FakeProvider(DownloadProvider):
     def search(self, query, limit=20):
         return [SearchResult(provider="fake", ref="abc", title=f"{query} song", artist="Someone")]
 
-    def download(self, result, dest_dir: Path):
+    def download(self, result, dest_dir: Path, fmt="original"):
         out = make_wav(dest_dir / "Someone" / f"{result.title}.wav", title=result.title, artist="Someone")
         for name, data in self.extra.items():
             (dest_dir / name).write_bytes(data)

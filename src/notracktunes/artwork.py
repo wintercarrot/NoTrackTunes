@@ -28,7 +28,7 @@ def sniff(data: bytes) -> str | None:
     return None
 
 
-def _embedded(path: Path) -> bytes | None:
+def embedded(path: Path) -> bytes | None:
     try:
         import mutagen
         f = mutagen.File(path)
@@ -60,6 +60,42 @@ def _embedded(path: Path) -> bytes | None:
         return None
     pics.sort(key=lambda p: 0 if p[0] == 3 else 1)  # 3 = front cover
     return pics[0][1]
+
+
+def embed(path: Path, data: bytes) -> bool:
+    """Write a front cover into the song itself (JPEG/PNG). False if the file type can't hold one."""
+    import mutagen
+    from mutagen.flac import Picture
+    from mutagen.id3 import APIC, ID3
+    from mutagen.mp4 import MP4Cover
+    mime = sniff(data)
+    if mime not in ("image/jpeg", "image/png") or len(data) > MAX_BYTES:
+        return False
+    try:
+        f = mutagen.File(path)
+        if f is None:
+            return False
+        if f.tags is None:
+            f.add_tags()
+        if isinstance(f.tags, ID3):
+            f.tags.delall("APIC")
+            f.tags.add(APIC(encoding=0, mime=mime, type=3, desc="", data=data))
+        elif isinstance(f, mutagen.mp4.MP4):
+            f.tags["covr"] = [MP4Cover(data, MP4Cover.FORMAT_JPEG if mime == "image/jpeg" else MP4Cover.FORMAT_PNG)]
+        else:
+            pic = Picture()
+            pic.type, pic.mime, pic.data = 3, mime, data
+            if hasattr(f, "add_picture"):  # FLAC
+                f.clear_pictures()
+                f.add_picture(pic)
+            elif path.suffix.lower() in (".ogg", ".oga", ".opus", ".spx"):
+                f.tags["metadata_block_picture"] = [base64.b64encode(pic.write()).decode("ascii")]
+            else:
+                return False
+        f.save()
+        return True
+    except (mutagen.MutagenError, OSError, ValueError):
+        return False
 
 
 def _folder(path: Path) -> bytes | None:
@@ -100,7 +136,7 @@ class ArtworkCache:
                 self._items.move_to_end(key)
                 return self._items[key]
         result = None
-        for data in (_embedded(path), _folder(path)):
+        for data in (embedded(path), _folder(path)):
             if data and (mime := sniff(data)):
                 result = (data, mime)
                 break

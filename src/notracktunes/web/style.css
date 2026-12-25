@@ -98,6 +98,14 @@ button.primary { background: var(--accent); color: #fff; }
 .settings label { display: block; margin: 8px 0 2px; font-size: 13px; }
 .settings input[type=text], .settings input[type=password], .settings input[type=number], .settings textarea, .settings select {
   width: 100%; padding: 7px 9px; border-radius: 6px; border: 1px solid var(--row); background: var(--bg); font: inherit; color: inherit; }
+.dl-form select[title] { max-width: 220px; text-overflow: ellipsis; }
+.path-field { position: relative; }
+.path-list { position: absolute; left: 0; right: 0; top: 100%; z-index: 6; max-height: 240px; overflow: auto; margin-top: 2px; padding: 4px;
+  background: var(--panel); border: 1px solid var(--row); border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.3); }
+.path-list[hidden] { display: none; }
+.path-list button { display: block; width: 100%; text-align: left; background: transparent; overflow-wrap: anywhere; font-size: 13px; }
+.path-list button.active, .path-list button:hover { background: var(--row); }
+.path-list p { padding: 4px 8px; }
 .settings textarea { min-height: 54px; resize: vertical; }
 .toggle { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-top: 1px solid var(--row); }
 .toggle:first-of-type { border-top: 0; }

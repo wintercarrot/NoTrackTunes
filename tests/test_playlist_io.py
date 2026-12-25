@@ -66,7 +66,7 @@ def test_import_downloads_missing_songs(tmp_path):
         name, label = "fake", "Fake"
         def search(self, query, limit=20):
             return [SearchResult(provider="fake", ref="r1", title="Someone - New Song", artist="Someone", duration=200)]
-        def download(self, result, dest_dir):
+        def download(self, result, dest_dir, fmt="original"):
             return [make_wav(dest_dir / "new.wav", title="New Song", artist="Someone")]
 
     lib = tmp_path / "music"; lib.mkdir()

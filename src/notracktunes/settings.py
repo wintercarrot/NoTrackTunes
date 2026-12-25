@@ -22,6 +22,7 @@ from .config import ENV_PREFIX, ConfigError, Features, load_config
 FIELDS: dict[str, tuple[str, str]] = {
     "library_paths": ("paths", f"{ENV_PREFIX}LIBRARY_PATHS"),
     "download_path": ("path", f"{ENV_PREFIX}DOWNLOAD_PATH"),
+    "download_format": ("str", f"{ENV_PREFIX}DOWNLOAD_FORMAT"),
     "device_name": ("str", f"{ENV_PREFIX}DEVICE_NAME"),
     "listenbrainz_user": ("str", f"{ENV_PREFIX}LISTENBRAINZ_USER"),
     "listenbrainz_token": ("secret", f"{ENV_PREFIX}LISTENBRAINZ_TOKEN"),

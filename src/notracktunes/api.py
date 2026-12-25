@@ -28,7 +28,7 @@ from contextlib import asynccontextmanager
 from importlib.resources import files
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -128,6 +128,7 @@ class DownloadIn(BaseModel):
     album: str | None = Field(default=None, max_length=500)
     duration: float | None = None
     force: bool = False
+    format: str | None = Field(default=None, max_length=20)  # None: the format from Settings
 
 
 class TagLookupIn(BaseModel):
@@ -293,12 +294,17 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
         from .providers import builtin_providers
         downloads = DownloadManager(db, providers if providers is not None else builtin_providers(config),
                                     staging_root=config.data_dir / "staging",
-                                    dest=config.effective_download_path)
+                                    dest=config.effective_download_path,
+                                    default_format=config.download_format)
 
     tagging = None
     if config.features.tagging:
         from .tagging import TaggingService
         tagging = TaggingService(db, roots, mb_client)
+    if downloads and config.features.auto_tag:
+        from .autotag import AutoTagger
+        from .tagging import TaggingService
+        downloads.tagger = AutoTagger(tagging or TaggingService(db, roots, mb_client))
 
     scrobbler = recommender = None
     if config.features.scrobbling or config.features.recommendations:
@@ -442,7 +448,8 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
     def require_auth(request: Request) -> None:
         if not config.api_token:
             return
-        if _owner(request) or devices.verify(_bearer(request.headers)):
+        if _owner(request) or devices.verify(_bearer(request.headers)) \
+                or devices.verify_session(request.cookies.get(SESSION_COOKIE)):
             return
         raise HTTPException(401, "Authentication required")
 
@@ -951,6 +958,15 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
             return {**get_settings(settings_path), "can_restart": request_restart is not None,
                     "network_editable": _from_this_computer(request)}
 
+        @app.get("/api/settings/folders", dependencies=auth)
+        def settings_folders(request: Request, q: str = Query(default="", max_length=1000),
+                             root: list[str] = Query(default=[], max_length=50)):
+            """Folder names while typing a path in Settings. Not for paired devices' own tokens."""
+            if config.api_token and not _owner(request):
+                raise HTTPException(403, "Only with the main login")
+            from .folders import suggest
+            return suggest(q, root)
+
         @app.put("/api/settings", dependencies=auth)
         def settings_put(body: SettingsIn, request: Request):
             try:
@@ -1251,7 +1267,8 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
         if origin is not None and origin.split("://", 1)[-1] != ws.headers.get("host", ""):
             return False  # cross-site WebSocket hijacking
         if config.api_token:
-            return _owner(ws) or devices.verify(_bearer(ws.headers))  # app: bearer; web: cookie
+            return _owner(ws) or devices.verify(_bearer(ws.headers)) \
+                or devices.verify_session(ws.cookies.get(SESSION_COOKIE))  # app: bearer; web: cookie
         return True
 
     @app.websocket("/api/live")
@@ -1317,6 +1334,11 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
         def dl_providers():
             return [{"name": p.name, "label": p.label, "available": p.available(), "preview": hasattr(p, "preview")}
                     for p in downloads.providers.values()]
+
+        @app.get("/api/downloads/formats", dependencies=auth)
+        def dl_formats():
+            from .convert import FORMATS
+            return {"formats": FORMATS, "default": downloads.default_format}
 
         @app.get("/api/downloads/search", dependencies=auth)
         def dl_search(provider: str, q: str, limit: int = 20):
@@ -1391,9 +1413,9 @@ def create_app(config: Config, db: Database | None = None, providers: dict | Non
         def dl_submit(body: DownloadIn):
             from .downloads import DuplicateDownload
             data = body.model_dump()
-            force = data.pop("force")
+            force, fmt = data.pop("force"), data.pop("format")
             try:
-                return downloads.submit(SearchResult(**data), force=force)
+                return downloads.submit(SearchResult(**data), force=force, fmt=fmt)
             except DuplicateDownload as e:
                 raise HTTPException(409, str(e))
             except ProviderError as e:

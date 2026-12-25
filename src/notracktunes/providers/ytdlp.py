@@ -153,14 +153,16 @@ class YtDlpProvider(DownloadProvider):
             raise ProviderError("Unexpected preview address")
         return url, {"m4a": "audio/mp4", "webm": "audio/webm", "mp3": "audio/mpeg", "opus": "audio/ogg"}.get(ext, "audio/mp4")
 
-    def download(self, result: SearchResult, dest_dir: Path) -> list[Path]:
+    def download(self, result: SearchResult, dest_dir: Path, fmt: str = "original") -> list[Path]:
         if not _VIDEO_ID.match(result.ref):
             raise ProviderError("Invalid video id")
         url = f"https://www.youtube.com/watch?v={result.ref}"
         ffmpeg = ffmpeg_path()
         if ffmpeg:
             # Extract audio without re-encoding (keeps original quality) and embed tags.
-            fmt_args = ["-f", "bestaudio/best", "-x", "--embed-metadata", "--ffmpeg-location", ffmpeg]
+            # Apple Music and M4A: take YouTube's own AAC stream, so nothing has to be converted.
+            source = "bestaudio[ext=m4a]/bestaudio/best" if fmt in ("apple", "m4a") else "bestaudio/best"
+            fmt_args = ["-f", source, "-x", "--embed-metadata", "--ffmpeg-location", ffmpeg]
         else:
             # No ffmpeg: pick a natively audio-only container mutagen can read.
             fmt_args = ["-f", "bestaudio[ext=m4a]/bestaudio[ext=mp3]"]

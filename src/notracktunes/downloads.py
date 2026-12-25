@@ -18,10 +18,12 @@ from pathlib import Path
 
 import mutagen
 
+from .convert import FORMATS, convert
 from .db import Database
 from .matching import first_artist, guess_artist_title, norm
 from .providers import DownloadProvider, ProviderError, SearchResult
 from .scanner import AUDIO_EXTENSIONS, index_file
+from .transcode import TranscodeError
 
 log = logging.getLogger(__name__)
 
@@ -34,6 +36,8 @@ CREATE TABLE IF NOT EXISTS download_jobs (
     status     TEXT NOT NULL,      -- queued | running | done | failed | cancelled
     error      TEXT,
     track_ids  TEXT,
+    format     TEXT,               -- see convert.FORMATS
+    note       TEXT,               -- e.g. what automatic tagging did
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
@@ -74,17 +78,25 @@ def validate_staged_file(path: Path, staging: Path) -> bool:
 
 class DownloadManager:
     def __init__(self, db: Database, providers: dict[str, DownloadProvider], staging_root: Path, dest: Path,
-                 claims=None):
+                 claims=None, default_format: str = "original", tagger=None):
         self.db = db
         self.claims = claims  # optional cross-device registry (sync); see sync.StateSync
         self.providers = providers
+        self.default_format = default_format
+        self.tagger = tagger  # optional autotag.AutoTagger
         self.staging_root = staging_root
         self.dest = dest
         self._queue: queue.Queue[int | None] = queue.Queue()
         self._thread: threading.Thread | None = None
         with db.transaction() as conn:
             conn.executescript(SCHEMA)
-            # Jobs interrupted by a restart go back to the queue.
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(download_jobs)")}
+            for col in ("format", "note"):
+                if col not in cols:
+                    conn.execute(f"ALTER TABLE download_jobs ADD COLUMN {col} TEXT")
+            # Jobs interrupted by a restart go back to the queue, unless the songs were already in the
+            # library (stopped while looking up tags): don't download those twice.
+            conn.execute("UPDATE download_jobs SET status = 'done' WHERE status = 'running' AND track_ids IS NOT NULL")
             conn.execute("UPDATE download_jobs SET status = 'queued' WHERE status = 'running'")
 
     # ---- lifecycle ----
@@ -124,7 +136,10 @@ class DownloadManager:
                     return f"Looks like you already have “{row['title']}” by {row['artist']}."
         return None
 
-    def submit(self, result: SearchResult, force: bool = False) -> dict:
+    def submit(self, result: SearchResult, force: bool = False, fmt: str | None = None) -> dict:
+        fmt = fmt or self.default_format
+        if fmt not in FORMATS:
+            raise ProviderError(f"Unknown format: {fmt}")
         self._provider(result.provider)
         existing = self.db.execute(
             f"SELECT id FROM download_jobs WHERE provider = ? AND ref = ? AND status IN {ACTIVE}",
@@ -140,9 +155,9 @@ class DownloadManager:
         now = time.time()
         with self.db.transaction() as conn:
             cur = conn.execute(
-                "INSERT INTO download_jobs (provider, ref, result, status, created_at, updated_at) "
-                "VALUES (?, ?, ?, 'queued', ?, ?)",
-                (result.provider, result.ref, json.dumps(result.to_dict()), now, now))
+                "INSERT INTO download_jobs (provider, ref, result, format, status, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, 'queued', ?, ?)",
+                (result.provider, result.ref, json.dumps(result.to_dict()), fmt, now, now))
         self._queue.put(cur.lastrowid)
         return self.get(cur.lastrowid)
 
@@ -209,14 +224,21 @@ class DownloadManager:
     def run_job(self, job: dict) -> list[int]:
         result = SearchResult(**job["result"])
         provider = self._provider(result.provider)
+        fmt = job.get("format") or "original"
         staging = Path(tempfile.mkdtemp(prefix=f"job{job['id']}-", dir=self.staging_root))
         try:
-            provider.download(result, staging)
+            provider.download(result, staging, fmt)
             # Don't trust the provider's list of files: inspect what's actually on disk.
             staged = [p for p in staging.rglob("*") if p.is_file() or p.is_symlink()]
             accepted = [p for p in staged if validate_staged_file(p, staging)]
             if not accepted:
                 raise ProviderError("Download produced no playable audio file")
+            try:
+                accepted = [convert(p, fmt) for p in accepted]
+            except TranscodeError as e:
+                raise ProviderError(str(e)) from e
+            if not all(validate_staged_file(p, staging) for p in accepted):
+                raise ProviderError("Conversion produced no playable audio file")
             track_ids = []
             for src in accepted:
                 rel = src.relative_to(staging)
@@ -224,6 +246,12 @@ class DownloadManager:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(src), str(target))
                 track_ids.append(index_file(self.db, target))
-            return track_ids
         finally:
             shutil.rmtree(staging, ignore_errors=True)
+        self._set(job["id"], track_ids=json.dumps(track_ids))
+        if self.tagger is not None:
+            # Several files = an album or a pack: the result's title fits only a single one.
+            notes = [self.tagger.run(tid, result.title if len(track_ids) == 1 else "", result.artist)
+                     for tid in track_ids]
+            self._set(job["id"], note=notes[0] if len(notes) == 1 else None)
+        return track_ids

@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import hashlib
+import hmac
 import ipaddress
 import os
 import re
@@ -34,29 +35,45 @@ def _hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def session_value(token: str) -> str:
+    """What the web session cookie holds instead of the token (the phone app derives it the same way)."""
+    return hmac.new(token.encode(), b"ntt-session-v1", hashlib.sha256).hexdigest()
+
+
 class DeviceTokens:
     def __init__(self, db: Database):
         self.db = db
         db.execute(SCHEMA)
+        if "session_hash" not in {r["name"] for r in db.execute("PRAGMA table_info(device_tokens)")}:
+            db.execute("ALTER TABLE device_tokens ADD COLUMN session_hash TEXT")
         self._touched: dict[int, float] = {}
 
     def create(self, name: str) -> str:
         token = secrets.token_urlsafe(32)
-        self.db.execute("INSERT INTO device_tokens (name, token_hash, created) VALUES (?, ?, ?)",
-                        (name.strip()[:60] or "Device", _hash(token), time.time()))
+        self.db.execute("INSERT INTO device_tokens (name, token_hash, session_hash, created) VALUES (?, ?, ?, ?)",
+                        (name.strip()[:60] or "Device", _hash(token), _hash(session_value(token)), time.time()))
         return token
 
     def verify(self, token: str | None) -> bool:
         if not token or len(token) > 200:
             return False
-        rows = self.db.execute("SELECT id FROM device_tokens WHERE token_hash = ?", (_hash(token),))
+        rows = self.db.execute("SELECT id, session_hash FROM device_tokens WHERE token_hash = ?", (_hash(token),))
         if not rows:
             return False
+        if not rows[0]["session_hash"]:  # paired before web sessions for devices existed
+            self.db.execute("UPDATE device_tokens SET session_hash = ? WHERE id = ?",
+                            (_hash(session_value(token)), rows[0]["id"]))
         tid, now = rows[0]["id"], time.time()
         if now - self._touched.get(tid, 0) > 300:  # don't write on every request
             self._touched[tid] = now
             self.db.execute("UPDATE device_tokens SET last_used = ? WHERE id = ?", (now, tid))
         return True
+
+    def verify_session(self, cookie: str | None) -> bool:
+        """The web interface inside a paired phone's app. Ends when the device is removed."""
+        if not cookie or len(cookie) > 200:
+            return False
+        return bool(self.db.execute("SELECT 1 FROM device_tokens WHERE session_hash = ?", (_hash(cookie),)))
 
     def list(self) -> list[dict]:
         return [dict(r) for r in self.db.execute(

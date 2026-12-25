@@ -104,7 +104,7 @@ class SlskdProvider(DownloadProvider):
         return [r for _, r in scored[:limit]]
 
     # ---- download --------------------------------------------------------------------------------
-    def download(self, result: SearchResult, dest_dir: Path) -> list[Path]:
+    def download(self, result: SearchResult, dest_dir: Path, fmt: str = "original") -> list[Path]:
         try:
             ref = json.loads(result.ref)
             user, remote, size = str(ref["user"]), str(ref["file"]), int(ref.get("size") or 0)

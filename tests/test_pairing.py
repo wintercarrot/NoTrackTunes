@@ -68,3 +68,23 @@ def test_advertise_addresses(monkeypatch):
     addrs = local_addresses()
     assert addrs[:2] == ["192.168.1.50", "nas.local"]
     assert "bad name;rm" not in addrs
+
+
+def test_paired_device_web_session(tmp_path):
+    """The app's web view signs in with a cookie derived from the device's own token."""
+    from notracktunes.pairing import DeviceTokens, session_value
+    db = Database(":memory:")
+    c = TestClient(create_app(Config(data_dir=tmp_path / "d", api_token="t" * 20), db))
+    dt = DeviceTokens(db)
+    token = dt.create("phone")
+    c.cookies.set("ntt_session", session_value(token))
+    assert c.get("/api/features").status_code == 200
+    assert c.delete("/api/devices/1").status_code == 403  # still not the owner
+    db.execute("UPDATE device_tokens SET session_hash = NULL")  # paired with an older version
+    assert c.get("/api/features").status_code == 401
+    assert dt.verify(token) and c.get("/api/features").status_code == 200  # learned from the app's own requests
+    c.cookies.set("ntt_session", token)
+    assert c.get("/api/features").status_code == 401  # the token itself is not a cookie
+    c.cookies.set("ntt_session", session_value(token))
+    dt.revoke(dt.list()[0]["id"])
+    assert c.get("/api/features").status_code == 401

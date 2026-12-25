@@ -588,9 +588,19 @@ function previewButton(src, duration) {
   return b;
 }
 
+const DL_FORMATS = {
+  original: "Original (best quality, not converted)",
+  apple: "For Apple Music / iTunes (M4A or MP3, converted only if needed)",
+  m4a: "M4A (AAC)",
+  mp3: "MP3",
+};
+const formatSelect = (formats, cur) => el("select", { title: "File format" },
+  ...formats.map((f) => el("option", { value: f, ...(f === cur ? { selected: "" } : {}) }, DL_FORMATS[f] ?? f)));
+
 async function showDownloads(arg) {
   $("#view-title").textContent = T("Downloads");
-  const providers = await api("/downloads/providers");
+  const [providers, fmts] = await Promise.all([api("/downloads/providers"), api("/downloads/formats")]);
+  const format = formatSelect(fmts.formats, fmts.default);
   const select = el("select", {}, ...providers.map((p) =>
     el("option", { value: p.name, ...(p.available ? {} : { disabled: "" }) }, p.label + (p.available ? "" : " (not installed)"))));
   const input = el("input", { type: "search", placeholder: "Search for a song to download…", autocomplete: "off" });
@@ -608,18 +618,19 @@ async function showDownloads(arg) {
         el("td", {}, r.title), el("td", {}, r.artist ?? ""), el("td", { class: "num" }, fmtTime(r.duration)),
         el("td", { class: "act" }, el("button", { class: "show", onclick: async (ev) => {
           ev.target.disabled = true;
+          const body = { ...r, format: format.value };
           try {
-            await api("/downloads", { method: "POST", body: r });
+            await api("/downloads", { method: "POST", body });
           } catch (err) {
             if (err.status !== 409 || !confirm(err.message + "\n\nDownload anyway?")) {
               ev.target.disabled = false; ev.target.textContent = err.status === 409 ? "Skipped" : "Failed"; return;
             }
-            await api("/downloads", { method: "POST", body: { ...r, force: true } });
+            await api("/downloads", { method: "POST", body: { ...body, force: true } });
           }
           ev.target.textContent = T("Queued"); loadJobs();
         } }, "⬇ Download")))))));
     } catch (err) { results.replaceChildren(el("p", { class: "error" }, "Search failed: " + err.message)); }
-  } }, select, input, el("button", { type: "submit" }, "Search"));
+  } }, select, input, format, el("button", { type: "submit" }, "Search"));
 
   async function loadJobs() {
     const list = await api("/downloads");
@@ -632,7 +643,7 @@ async function showDownloads(arg) {
       el("table", {}, el("tbody", {}, ...list.map((j) => el("tr", {},
         el("td", {}, j.result.title), el("td", {}, j.result.artist ?? ""),
         el("td", { class: "status-" + j.status }, j.status),
-        el("td", { class: "wrap" }, j.error ?? ""),
+        el("td", { class: "wrap" }, j.error ?? T(j.note ?? "")),
         el("td", { class: "act" },
           j.status === "queued" ? el("button", { class: "show", onclick: async () => { await api(`/downloads/${j.id}`, { method: "DELETE" }); loadJobs(); } }, "Cancel")
           : j.status === "done" && j.track_ids.length ? el("button", { class: "show", onclick: async () => {
@@ -1329,9 +1340,94 @@ function offerResume(pos) {
   b.onclick = () => playIndex(pos.queue_index, pos.position);
 }
 
+// ---------- folder suggestions while typing a path (Settings) ----------
+/** Tab completes like in a terminal, ↑/↓ + Enter or a click picks, a plain word searches for a folder.
+ *  In a textarea it works on the line with the cursor. roots(): only suggest folders inside these.
+ *  Returns the element to put in the page. */
+function pathField(input, roots = () => []) {
+  const box = el("div", { class: "path-list", role: "listbox" }); box.hidden = true;
+  const multi = input.tagName === "TEXTAREA";
+  let data = null, dataFor = null, active = -1, seq = 0, timer = null;
+  input.setAttribute("autocomplete", "off"); input.setAttribute("spellcheck", "false");
+
+  function span() {   // [start, end] of the line with the cursor
+    if (!multi) return [0, input.value.length];
+    const at = input.selectionStart, end = input.value.indexOf("\n", at);
+    return [input.value.lastIndexOf("\n", at - 1) + 1, end < 0 ? input.value.length : end];
+  }
+  const line = () => input.value.slice(...span());
+  function setLine(text) {
+    const [a, b] = span();
+    input.value = input.value.slice(0, a) + text + input.value.slice(b);
+    input.selectionStart = input.selectionEnd = a + text.length;
+    input.scrollLeft = input.scrollWidth;
+  }
+  function close() { clearTimeout(timer); seq++; box.hidden = true; active = -1; }
+  function render() {
+    active = -1;
+    box.replaceChildren(...data.items.map((p) => {
+      const b = el("button", { type: "button", role: "option", tabindex: "-1" });
+      b.textContent = p;   // a folder name: never translated
+      b.addEventListener("mousedown", (e) => { e.preventDefault(); choose(p); });   // before the input loses focus
+      return b;
+    }));
+    if (!data.items.length && data.mode === "search" && data.text.length > 1) box.append(el("p", { class: "hint" }, "No folder with that name found."));
+    box.hidden = !box.childElementCount;
+  }
+  async function load() {
+    clearTimeout(timer);
+    const my = ++seq, text = line();
+    const q = new URLSearchParams({ q: text.trim() });
+    for (const r of roots()) q.append("root", r);
+    let d;
+    try { d = await api("/settings/folders?" + q); } catch { return false; }
+    if (my !== seq || line() !== text) return false;   // typed on meanwhile
+    data = d; dataFor = text; render();
+    return true;
+  }
+  function mark(i) {
+    const rows = [...box.querySelectorAll("button")];
+    if (!rows.length) return;
+    active = (i + rows.length) % rows.length;
+    rows.forEach((r, k) => { r.classList.toggle("active", k === active); r.setAttribute("aria-selected", String(k === active)); });
+    rows[active].scrollIntoView({ block: "nearest" });
+  }
+  function choose(p) {   // take the folder and show what's inside it
+    setLine(p.endsWith(data.sep) ? p : p + data.sep);
+    load();
+  }
+  async function tab() {
+    if (dataFor !== line() && !(await load())) return;
+    if (active >= 0) return choose(data.items[active]);
+    if (data.items.length === 1) return choose(data.items[0]);
+    if (data.common.length > data.text.length) { setLine(data.common); return load(); }
+    mark(0);
+  }
+  input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(load, 180); });
+  input.addEventListener("focus", () => { if (!line().trim()) load(); });
+  input.addEventListener("blur", close);
+  input.addEventListener("keydown", (e) => {
+    if (e.isComposing) return;
+    if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      const text = line().trim();
+      const known = dataFor === line();
+      // Nothing (more) to complete: Tab goes to the next field, as everywhere else.
+      if (active < 0 && (!text || /[\\/]$/.test(text) || (known && (box.hidden || !data.items.length)))) return;
+      e.preventDefault(); tab();
+    } else if (box.hidden) {
+      if (e.key === "ArrowDown" && !multi) { e.preventDefault(); load(); }
+    } else if (e.key === "ArrowDown") { e.preventDefault(); mark(active + 1); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); mark(active < 0 ? -1 : active - 1); }
+    else if (e.key === "Enter" && active >= 0) { e.preventDefault(); choose(data.items[active]); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
+  });
+  return el("div", { class: "path-field" }, input, box);
+}
+
 // ---------- settings ----------
 const FEATURE_INFO = {
   downloads: ["Downloads", "Search and download music with yt-dlp.", "Sends your search queries (and your IP) to YouTube."],
+  auto_tag: ["Tag downloads automatically", "Right after a download, look the song up on MusicBrainz and write title, artist, album, year, genre and the cover into the file. Only when title, artist and length clearly match; otherwise the file stays as it is. Needs Downloads; with Tagging on, you can undo it in the tag history.", "Sends the title and artist of each download to musicbrainz.org and fetches the cover from coverartarchive.org."],
   tagging: ["Tagging", "Look up and fix tags (including the genre) with MusicBrainz, with preview and undo.", "Sends the title/artist/album you search for to musicbrainz.org, only when you click Search."],
   recommendations: ["Recommendations", "Your ListenBrainz “Created for you” playlists.", "Sends only your public ListenBrainz username."],
   scrobbling: ["Scrobbling", "Send what you listen to to your ListenBrainz profile.", "Sends the tracks you play to listenbrainz.org."],
@@ -1356,6 +1452,11 @@ async function showSettings(banner) {
     inputs[k] = i;
     return el("div", {}, el("label", {}, label, lockNote(k)), i);
   };
+  const folder = (k, label, placeholder, roots) => {
+    const d = text(k, label, placeholder);
+    d.append(pathField(inputs[k], roots));
+    return d;
+  };
   const secret = (k, label, hint) => {
     const i = el("input", { type: "password", autocomplete: "off",
       placeholder: st.secrets_set[k] ? "•••••• saved (leave empty to keep)" : hint, ...(locked[k] ? { disabled: "" } : {}) });
@@ -1366,14 +1467,19 @@ async function showSettings(banner) {
   };
   const libs = el("textarea", { placeholder: "/Users/you/Music", ...(locked.library_paths ? { disabled: "" } : {}) });
   libs.value = (v.library_paths ?? []).join("\n");
+  const libPaths = () => libs.value.split("\n").map((x) => x.trim()).filter(Boolean);
+  inputs.download_format = formatSelect(Object.keys(DL_FORMATS), v.download_format ?? "original");
+  inputs.download_format.disabled = !!locked.download_format;
 
   const extras = {
-    downloads: [text("download_path", "Download folder (optional, must be inside a music folder; default: the first one)"),
+    downloads: [folder("download_path", "Download folder (optional, must be inside a music folder; default: the first one)", "", libPaths),
+      el("div", {}, el("label", {}, "File format of downloads", lockNote("download_format")), inputs.download_format),
+      el("div", { class: "hint" }, "Apple Music can't open Opus, Ogg or FLAC. With “For Apple Music” you get files it accepts."),
       el("div", { class: "hint" }, "Optional: Soulseek through your own slskd. Soulseek is peer-to-peer — other users can see your Soulseek name, " +
         "your IP address (unless slskd runs behind a VPN), and what you search for and download."),
       text("slskd_url", "slskd address", "http://127.0.0.1:5030"),
       secret("slskd_api_key", "slskd API key", "from slskd's config (web.authentication.api_keys)"),
-      text("slskd_downloads_dir", "slskd download folder", "the folder slskd saves finished downloads to")],
+      folder("slskd_downloads_dir", "slskd download folder", "the folder slskd saves finished downloads to")],
     recommendations: [text("listenbrainz_user", "ListenBrainz username")],
     scrobbling: [secret("listenbrainz_token", "ListenBrainz token", "from listenbrainz.org/settings")],
     sync: [text("device_name", "Name of this device", "e.g. laptop"),
@@ -1397,7 +1503,7 @@ async function showSettings(banner) {
   const msg = el("span", { class: "hint" });
   const save = el("button", { class: "primary", onclick: async () => {
     const values = {};
-    if (!locked.library_paths) values.library_paths = libs.value.split("\n").map((x) => x.trim()).filter(Boolean);
+    if (!locked.library_paths) values.library_paths = libPaths();
     for (const [k, i] of Object.entries(inputs)) if (!locked[k]) values[k] = i.value.trim() || null;
     if (values.snapcast_port != null) values.snapcast_port = Number(values.snapcast_port);
     if (values.port != null) values.port = Number(values.port);
@@ -1427,7 +1533,8 @@ async function showSettings(banner) {
     general: ["General", [
       el("section", {}, el("h4", {}, "Music folders"),
         el("div", { class: "hint" }, "One folder per line. NoTrackTunes only reads these (except when you use tagging, downloads or the duplicate trash)."),
-        el("label", {}, "Folders", lockNote("library_paths")), libs),
+        el("label", {}, "Folders", lockNote("library_paths")), pathField(libs),
+        el("div", { class: "hint" }, "Type a path and press Tab to complete it, or type a folder name to search for it.")),
       playbackSection(), lookSection(), sidebarSection()]],
     features: ["Features", [el("section", {}, el("h4", {}, "Features"),
       el("div", { class: "hint" }, "Everything is off by default. With all of these off, NoTrackTunes makes no internet connections at all."),
@@ -2852,7 +2959,9 @@ async function boot() {
   if (!stats.library_paths.length) {
     try { await api("/settings"); return showSettings("👋 Welcome! Choose your music folder to get started, then click “Save & apply”."); } catch {}
   }
-  show("tracks");
+  // The phone app opens single pages directly: /?view=cleanup
+  const first = new URLSearchParams(location.search).get("view");
+  show(["settings", "cleanup", "changes", "recs", "sync", "trash"].includes(first) ? first : "tracks");
   void status;
 }
 boot();

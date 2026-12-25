@@ -28,6 +28,7 @@ class Features:
     core playback never depends on them."""
 
     downloads: bool = False
+    auto_tag: bool = False  # tags + cover for new downloads from MusicBrainz / Cover Art Archive
     tagging: bool = False
     scrobbling: bool = False  # sending listens to ListenBrainz
     recommendations: bool = False  # fetching recs from ListenBrainz (separate from scrobbling)
@@ -55,6 +56,8 @@ class Config:
     features: Features = field(default_factory=Features)
     # Where downloads land. Must be inside a library path; defaults to the first one.
     download_path: Path | None = None
+    # File format of downloads: original | apple | m4a | mp3 (see convert.py).
+    download_format: str = "original"
     # ListenBrainz. Token: needed for scrobbling (secret, never exposed via the API).
     # User: enough for recommendations (public data); derived from the token if unset.
     listenbrainz_token: str | None = field(default=None, repr=False)
@@ -130,6 +133,9 @@ class Config:
             self.download_path.is_relative_to(r) for r in self.library_paths
         ):
             raise ConfigError("download_path must be inside one of the library_paths.")
+        from .convert import FORMATS
+        if self.download_format not in FORMATS:
+            raise ConfigError(f"download_format must be one of: {', '.join(FORMATS)}.")
         if self.features.scrobbling and not self.listenbrainz_token:
             raise ConfigError(
                 f"Scrobbling is enabled but no ListenBrainz token is set. Set {ENV_PREFIX}LISTENBRAINZ_TOKEN "
@@ -223,6 +229,8 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None) -> 
     dl = env.get(f"{ENV_PREFIX}DOWNLOAD_PATH", data.get("download_path"))
     if dl:
         kwargs["download_path"] = Path(dl).expanduser().resolve()
+    if df := env.get(f"{ENV_PREFIX}DOWNLOAD_FORMAT", data.get("download_format")):
+        kwargs["download_format"] = str(df).strip().lower()
     for key in ("tls_cert", "tls_key"):
         if val := env.get(f"{ENV_PREFIX}{key.upper()}", data.get(key)):
             kwargs[key] = Path(val).expanduser().resolve()

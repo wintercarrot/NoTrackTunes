@@ -141,6 +141,17 @@ class MusicBrainzClient:
         params = urllib.parse.urlencode({"query": " AND ".join(parts), "fmt": "json", "limit": limit})
         return self._get(f"{self.BASE}/recording?{params}").get("recordings", [])
 
+    def search_song(self, title: str, artist: str, duration: float | None, live: bool = False) -> list[dict]:
+        """For automatic tagging: only official releases of about this length. A plain search for a famous
+        song returns dozens of concert recordings before the one everybody knows."""
+        q = f"recording:{self._phrase(title[:200])} AND artist:{self._phrase(artist[:200])} AND status:official"
+        if duration:
+            q += f" AND dur:[{max(0, int((duration - 10) * 1000))} TO {int((duration + 10) * 1000)}]"
+        if not live:
+            q += " AND NOT secondarytype:live"
+        params = urllib.parse.urlencode({"query": q, "fmt": "json", "limit": 100})
+        return self._get(f"{self.BASE}/recording?{params}").get("recordings", [])
+
     def genre(self, recording_id: str | None, artist_id: str | None) -> str | None:
         """Best MusicBrainz genre for a recording (falls back to the artist's genres)."""
         for kind, mbid in (("recording", recording_id), ("artist", artist_id)):
@@ -208,11 +219,16 @@ def candidates_from_recordings(recordings: list[dict], max_candidates: int = 30)
         artist, artist_id = _credit(rec.get("artist-credit"))
         base = {"title": _s(rec.get("title")), "artist": artist,
                 "musicbrainz_trackid": _s(rec.get("id")), "musicbrainz_artistid": artist_id}
+        length = rec.get("length")
+        extra = {"length": length / 1000 if isinstance(length, (int, float)) else None,
+                 "note": _s(rec.get("disambiguation"))}
         releases = [r for r in rec.get("releases") or [] if isinstance(r, dict)] or [None]
         for rel in releases[:6]:
             tags = dict(base)
             label = None
+            ids = {"release": None, "release_group": None}
             if rel:
+                ids = {"release": _s(rel.get("id")), "release_group": _s((rel.get("release-group") or {}).get("id"))}
                 rel_artist, _ = _credit(rel.get("artist-credit"))
                 media = (rel.get("media") or [{}])[0] or {}
                 track = (media.get("track") or [{}])[0] or {}
@@ -222,6 +238,7 @@ def candidates_from_recordings(recordings: list[dict], max_candidates: int = 30)
                             discnumber=_s(media.get("position")))
                 label = " · ".join(filter(None, [tags["album"], tags["date"], _s(rel.get("country"))]))
             out.append({"score": rec.get("score"), "label": label,
+                        **{k: v for k, v in {**extra, **ids}.items() if v is not None},
                         "tags": {k: v for k, v in tags.items() if v is not None}})
             if len(out) >= max_candidates:
                 return out

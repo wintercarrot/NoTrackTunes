@@ -44,5 +44,6 @@ class DownloadProvider(ABC):
     def search(self, query: str, limit: int = 20) -> list[SearchResult]: ...
 
     @abstractmethod
-    def download(self, result: SearchResult, dest_dir: Path) -> list[Path]:
-        """Download into dest_dir (a staging dir). Return the files written."""
+    def download(self, result: SearchResult, dest_dir: Path, fmt: str = "original") -> list[Path]:
+        """Download into dest_dir (a staging dir). Return the files written.
+        fmt (see convert.FORMATS) is a hint for picking a source; the manager converts whatever comes back."""
