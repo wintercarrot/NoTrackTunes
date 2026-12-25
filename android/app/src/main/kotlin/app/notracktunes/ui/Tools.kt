@@ -70,6 +70,10 @@ import kotlinx.serialization.json.put
 /** Full-screen tools that used to live only in the web interface. */
 sealed interface Tool {
     data object Downloads : Tool
+    data object ServerFeatures : Tool
+    data object TagHistory : Tool
+    /** A page of the server's web interface ("" = all of it). */
+    data class Web(val view: String, val title: String) : Tool
     data object Import : Tool
     data object Duplicates : Tool
     data class Tags(val track: Track) : Tool
@@ -82,12 +86,12 @@ sealed interface Tool {
 }
 
 // ---- tiny JSON helpers (tool screens talk to the API untyped) ----
-private fun JsonElement?.o(): JsonObject? = this as? JsonObject
-private fun JsonElement?.a(): List<JsonElement> = (this as? JsonArray) ?: emptyList()
-private fun JsonObject?.s(k: String): String? = (this?.get(k) as? JsonPrimitive)?.takeIf { it !is JsonNull }?.contentOrNull
-private fun JsonObject?.i(k: String): Int? = (this?.get(k) as? JsonPrimitive)?.intOrNull
-private fun JsonObject?.d(k: String): Double? = (this?.get(k) as? JsonPrimitive)?.doubleOrNull
-private fun JsonObject?.b(k: String): Boolean? = (this?.get(k) as? JsonPrimitive)?.booleanOrNull
+internal fun JsonElement?.o(): JsonObject? = this as? JsonObject
+internal fun JsonElement?.a(): List<JsonElement> = (this as? JsonArray) ?: emptyList()
+internal fun JsonObject?.s(k: String): String? = (this?.get(k) as? JsonPrimitive)?.takeIf { it !is JsonNull }?.contentOrNull
+internal fun JsonObject?.i(k: String): Int? = (this?.get(k) as? JsonPrimitive)?.intOrNull
+internal fun JsonObject?.d(k: String): Double? = (this?.get(k) as? JsonPrimitive)?.doubleOrNull
+internal fun JsonObject?.b(k: String): Boolean? = (this?.get(k) as? JsonPrimitive)?.booleanOrNull
 
 @Composable
 fun ToolScreen(vm: MainViewModel, tool: Tool, player: PlayerConnection, onClose: () -> Unit) {
@@ -95,6 +99,9 @@ fun ToolScreen(vm: MainViewModel, tool: Tool, player: PlayerConnection, onClose:
     Surface(Modifier.fillMaxSize()) {
         when (tool) {
             Tool.Downloads -> DownloadsScreen(vm, onClose)
+            Tool.ServerFeatures -> ServerFeaturesScreen(vm, onClose)
+            Tool.TagHistory -> TagHistoryScreen(vm, onClose)
+            is Tool.Web -> WebTool(vm, tool, player, onClose)
             Tool.Import -> ImportScreen(vm, onClose)
             Tool.Duplicates -> DuplicatesScreen(vm, onClose)
             is Tool.Tags -> TagScreen(vm, tool.track, onClose)
@@ -128,96 +135,10 @@ fun ToolScreen(vm: MainViewModel, tool: Tool, player: PlayerConnection, onClose:
 }
 
 @Composable
-private fun Hint(text: String) = Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+internal fun Hint(text: String) = Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
 @Composable
-private fun ErrorText(text: String?) { if (text != null) Text(text, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-
-// ---------------------------------------------------------------- downloads
-
-@Composable
-private fun DownloadsScreen(vm: MainViewModel, onClose: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    var providers by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
-    var provider by remember { mutableStateOf<String?>(null) }
-    var q by remember { mutableStateOf("") }
-    var results by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
-    var jobs by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
-    var busy by remember { mutableStateOf(false) }
-    var err by remember { mutableStateOf<String?>(null) }
-    var dup by remember { mutableStateOf<Pair<JsonObject, String>?>(null) }
-    LaunchedEffect(Unit) {
-        try {
-            providers = vm.raw("GET", "api/downloads/providers").a().mapNotNull { it.o() }
-            provider = providers.firstOrNull { it.b("available") == true }?.s("name") ?: providers.firstOrNull()?.s("name")
-        } catch (e: ApiException) { err = e.message }
-        while (true) {
-            try { jobs = vm.raw("GET", "api/downloads").a().mapNotNull { it.o() } } catch (_: ApiException) {}
-            delay(2000)
-        }
-    }
-    fun submit(r: JsonObject, force: Boolean) = scope.launch {
-        try {
-            vm.raw("POST", "api/downloads", JsonObject(r + ("force" to JsonPrimitive(force)))); err = null; dup = null
-        } catch (e: ApiException) {
-            if (e.code == 409) dup = r to (e.message ?: "Already in your library") else err = e.message
-        }
-    }
-    fun search() = scope.launch {
-        val p = provider ?: return@launch
-        busy = true; err = null
-        try { results = vm.raw("GET", "api/downloads/search", query = mapOf("provider" to p, "q" to q)).a().mapNotNull { it.o() } }
-        catch (e: ApiException) { err = e.message } finally { busy = false }
-    }
-    Column(Modifier.fillMaxSize()) {
-        BackTitle("Download music", onBack = onClose)
-        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-            item {
-                if (providers.size > 1) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    providers.forEach { p ->
-                        FilterChip(selected = provider == p.s("name"), onClick = { provider = p.s("name") },
-                            label = { Text(p.s("label") ?: p.s("name") ?: "?") }, enabled = p.b("available") != false)
-                    }
-                }
-                OutlinedTextField(q, { q = it }, singleLine = true, placeholder = { Text("Artist and song, e.g. Radiohead Airbag") },
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
-                Button(onClick = { search() }, enabled = q.isNotBlank() && !busy && provider != null, modifier = Modifier.fillMaxWidth()) { Text("Search") }
-                Hint("Downloads go to your server's music folder and appear in the library when done. " +
-                    if (provider == "slskd") "Soulseek is peer-to-peer: other users see your Soulseek name and IP." else "Searches are sent to YouTube.")
-                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
-                ErrorText(err)
-                dup?.let { (r, msg) ->
-                    Text(msg, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
-                    Row { TextButton(onClick = { submit(r, true) }) { Text("Download anyway") }; TextButton(onClick = { dup = null }) { Text("Skip") } }
-                }
-            }
-            items(results) { r ->
-                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(r.s("title") ?: "?", maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Hint(listOfNotNull(r.s("artist"), r.d("duration")?.let { fmtSec(it) }).joinToString(" · "))
-                    }
-                    TextButton(onClick = { submit(r, false) }) { Text("⬇") }
-                }
-                HorizontalDivider()
-            }
-            if (jobs.isNotEmpty()) item {
-                Row(Modifier.fillMaxWidth().padding(top = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Downloads", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { scope.launch { runCatching { vm.raw("POST", "api/downloads/clear") } } }) { Text("Clear finished") }
-                }
-            }
-            items(jobs, key = { it.i("id") ?: 0 }) { j ->
-                val st = j.s("status") ?: ""
-                Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                    Text(j["result"].o().s("title") ?: "?", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Hint(when (st) { "done" -> "✓ In your library"; "failed" -> "✗ " + (j.s("error") ?: "failed"); "running" -> "Downloading…"
-                                     "queued" -> "Waiting…"; else -> st })
-                }
-            }
-        }
-    }
-}
+internal fun ErrorText(text: String?) { if (text != null) Text(text, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
 
 // ---------------------------------------------------------------- tag editing
 
@@ -250,7 +171,7 @@ private fun TagScreen(vm: MainViewModel, track: Track, onClose: () -> Unit) {
                 put("values", JsonObject(values.mapValues { (_, v) -> if (v.isNullOrBlank()) JsonNull else JsonPrimitive(v) }))
             }).o()
             val n = r?.get("changed").o()?.size ?: 0
-            note = if (n == 0) "Nothing changed." else "Saved $n field(s). Undo anytime in the web interface → Tools → Tag history."
+            note = if (n == 0) "Nothing changed." else "Saved $n field(s). Undo anytime in More → Tag history."
             cands = emptyList(); picked = null; load(); vm.refreshAll()
         } catch (e: ApiException) { err = e.message } finally { busy = false }
     }

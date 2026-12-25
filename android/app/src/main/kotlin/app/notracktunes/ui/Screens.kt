@@ -892,16 +892,17 @@ private fun Group(title: String, collapsed: Boolean = false, content: @Composabl
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun MoreTab(vm: MainViewModel, settings: ServerSettings, player: PlayerConnection) {
     val context = LocalContext.current
-    var showWeb by rememberSaveable { mutableStateOf(false) }
     if (!settings.hasServer) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Offline mode", style = MaterialTheme.typography.titleMedium)
             Text("Playing the music stored on this phone. Nothing is sent anywhere.")
             vm.stats?.let { Text("${it.tracks} tracks found on this phone") }
+            Group("Tools") {
+                OutlinedButton(onClick = { vm.tool = Tool.Downloads }, Modifier.fillMaxWidth()) { Text("⬇ Download music") }
+            }
             Group("Sound") {
                 OutlinedButton(onClick = { vm.tool = Tool.Sound }, Modifier.fillMaxWidth()) { Text("🎚 Equalizer & sound") }
                 VolumeLeveling()
@@ -910,88 +911,101 @@ fun MoreTab(vm: MainViewModel, settings: ServerSettings, player: PlayerConnectio
             Group("Sleep & alarm", collapsed = true) { SleepAlarm(vm) }
             Group("Appearance & language", collapsed = true) { AppearanceSettings() }
             Button(onClick = { vm.disconnect() }, Modifier.fillMaxWidth()) { Text("Connect to a NoTrackTunes server") }
-            Text("With a server you also get playlists, syncing, remote control between devices, tagging and downloads.",
+            Text("With a server you also get playlists, syncing, remote control between devices and tagging.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         return
     }
-    if (!showWeb) {
-        val downloaded by vm.downloads.ids.collectAsState()
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Group("Server") {
-                Text(settings.baseUrl, style = MaterialTheme.typography.bodyLarge)
-                vm.stats?.let { Text("${it.tracks} tracks · ${it.artists} artists · ${it.albums} albums", style = MaterialTheme.typography.bodySmall) }
-                Button(onClick = { showWeb = true }, Modifier.fillMaxWidth()) { Text("Open full web interface") }
-                Text("Server ⚙ Settings, tag history and sync status live in the web interface.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedButton(onClick = { vm.refreshAll() }, Modifier.fillMaxWidth()) { Text("Refresh library") }
-            }
-            Group("Tools") {
-                val f = vm.serverFeatures
-                val tp = remember { context.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE) }
-                var hidden by remember { mutableStateOf(tp.getStringSet("hidden_tools", emptySet())!!.toSet()) }
-                var choosing by remember { mutableStateOf(false) }
-                val all = listOf(
-                    Triple("insights", "📊 Insights & statistics") { vm.tool = Tool.Insights },
-                    Triple("downloads", "⬇ Download music") { vm.tool = Tool.Downloads },
-                    Triple("import", "Import a playlist (Spotify CSV, M3U, YouTube…)") { vm.tool = Tool.Import },
-                    Triple("smart", "✨ New smart playlist") { vm.tool = Tool.SmartEdit(null) },
-                    Triple("duplicates", "Find duplicates") { vm.tool = Tool.Duplicates },
-                ).filter { it.first != "downloads" || f["downloads"] == true }
-                if (choosing) {
-                    Text("Shown in Tools:", style = MaterialTheme.typography.bodySmall)
-                    all.forEach { (k, label, _) ->
-                        Row(Modifier.fillMaxWidth().clickable {
-                            hidden = if (k in hidden) hidden - k else hidden + k; tp.edit().putStringSet("hidden_tools", hidden).apply()
-                        }, verticalAlignment = Alignment.CenterVertically) {
-                            androidx.compose.material3.Checkbox(k !in hidden, null); Text(label)
-                        }
-                    }
-                    TextButton(onClick = { choosing = false }) { Text("Done") }
-                } else {
-                    all.filter { it.first !in hidden }.forEach { (_, label, go) ->
-                        OutlinedButton(onClick = go, Modifier.fillMaxWidth()) { Text(label) }
-                    }
-                    TextButton(onClick = { choosing = true }) { Text("Choose tools…") }
-                }
-                Text(if (f["tagging"] == true) "Edit a song's tags: long-press it → Edit tags."
-                     else "Tag editing: turn on Tagging in the server's Settings, then long-press a song → Edit tags.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Group("Music on this phone") {
-                Text("${downloaded.size} songs downloaded. They play even when the server is off (saved in Music/NoTrackTunes). " +
-                    "Download single albums or playlists with ⬇.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedButton(onClick = { vm.downloadAll() }, Modifier.fillMaxWidth()) { Text("Download whole library") }
-                if (downloaded.isNotEmpty()) TextButton(onClick = { vm.removeDownloads() }) { Text("Remove downloaded songs from this phone") }
-            }
-            Group("Sound") {
-                OutlinedButton(onClick = { vm.tool = Tool.Sound }, Modifier.fillMaxWidth()) { Text("🎚 Equalizer & sound") }
-                VolumeLeveling()
-            }
-            Group("Music folders on this phone", collapsed = true) { PhoneFolders(vm) }
-            Group("Sleep & alarm", collapsed = true) { SleepAlarm(vm) }
-            Group("Appearance & language", collapsed = true) { AppearanceSettings() }
-            Group("Advanced", collapsed = true) {
-                if (settings.baseUrl.startsWith("http://")) Text(
-                    "⚠ Unencrypted http. That's fine over WireGuard, Tailscale or your own Wi-Fi, because the VPN or network protects it. " +
-                        "If you ever reach this server another way, switch to https.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
-                StayReachable()
-                PhoneSync(vm)
-                TextButton(onClick = { vm.disconnect() }) { Text("Disconnect from this server") }
-            }
+    val downloaded by vm.downloads.ids.collectAsState()
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Group("Server") {
+            Text(settings.baseUrl, style = MaterialTheme.typography.bodyLarge)
+            vm.stats?.let { Text("${it.tracks} tracks · ${it.artists} artists · ${it.albums} albums", style = MaterialTheme.typography.bodySmall) }
+            Button(onClick = { vm.tool = Tool.ServerFeatures }, Modifier.fillMaxWidth()) { Text("Turn features on or off") }
+            OutlinedButton(onClick = { vm.tool = Tool.Web("settings", "Server settings") }, Modifier.fillMaxWidth()) { Text("All server settings") }
+            OutlinedButton(onClick = { vm.tool = Tool.Web("", "Web interface") }, Modifier.fillMaxWidth()) { Text("Open full web interface") }
+            OutlinedButton(onClick = { vm.refreshAll() }, Modifier.fillMaxWidth()) { Text("Refresh library") }
         }
-        return
+        Group("Tools") {
+            val f = vm.serverFeatures
+            val tp = remember { context.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE) }
+            var hidden by remember { mutableStateOf(tp.getStringSet("hidden_tools", emptySet())!!.toSet()) }
+            var choosing by remember { mutableStateOf(false) }
+            val all = listOf(
+                Triple("insights", "📊 Insights & statistics") { vm.tool = Tool.Insights },
+                Triple("downloads", "⬇ Download music") { vm.tool = Tool.Downloads },
+                Triple("import", "Import a playlist (Spotify CSV, M3U, YouTube…)") { vm.tool = Tool.Import },
+                Triple("smart", "✨ New smart playlist") { vm.tool = Tool.SmartEdit(null) },
+                Triple("duplicates", "Find duplicates") { vm.tool = Tool.Duplicates },
+                Triple("taghistory", "Tag history (undo)") { vm.tool = Tool.TagHistory },
+                Triple("cleanup", "🧹 Library cleanup") { vm.tool = Tool.Web("cleanup", "Library cleanup") },
+                Triple("changes", "Bulk changes & undo") { vm.tool = Tool.Web("changes", "Bulk changes & undo") },
+                Triple("trash", "Duplicate trash") { vm.tool = Tool.Web("trash", "Duplicate trash") },
+                Triple("recs", "For you (ListenBrainz)") { vm.tool = Tool.Web("recs", "For you") },
+                Triple("sync", "Sync status") { vm.tool = Tool.Web("sync", "Sync status") },
+            ).filter { (k, _, _) ->
+                when (k) { "taghistory" -> f["tagging"] == true; "recs" -> f["recommendations"] == true; "sync" -> f["sync"] == true; else -> true }
+            }
+            if (choosing) {
+                Text("Shown in Tools:", style = MaterialTheme.typography.bodySmall)
+                all.forEach { (k, label, _) ->
+                    Row(Modifier.fillMaxWidth().clickable {
+                        hidden = if (k in hidden) hidden - k else hidden + k; tp.edit().putStringSet("hidden_tools", hidden).apply()
+                    }, verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.Checkbox(k !in hidden, null); Text(label)
+                    }
+                }
+                TextButton(onClick = { choosing = false }) { Text("Done") }
+            } else {
+                all.filter { it.first !in hidden }.forEach { (_, label, go) ->
+                    OutlinedButton(onClick = go, Modifier.fillMaxWidth()) { Text(label) }
+                }
+                TextButton(onClick = { choosing = true }) { Text("Choose tools…") }
+            }
+            Text(if (f["tagging"] == true) "Edit a song's tags: long-press it → Metadata."
+                 else "Tag editing: turn on Tagging (Turn features on or off, above), then long-press a song → Metadata.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Group("Music on this phone") {
+            Text("${downloaded.size} songs downloaded. They play even when the server is off (saved in Music/NoTrackTunes). " +
+                "Download single albums or playlists with ⬇.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedButton(onClick = { vm.downloadAll() }, Modifier.fillMaxWidth()) { Text("Download whole library") }
+            if (downloaded.isNotEmpty()) TextButton(onClick = { vm.removeDownloads() }) { Text("Remove downloaded songs from this phone") }
+        }
+        Group("Sound") {
+            OutlinedButton(onClick = { vm.tool = Tool.Sound }, Modifier.fillMaxWidth()) { Text("🎚 Equalizer & sound") }
+            VolumeLeveling()
+        }
+        Group("Music folders on this phone", collapsed = true) { PhoneFolders(vm) }
+        Group("Sleep & alarm", collapsed = true) { SleepAlarm(vm) }
+        Group("Appearance & language", collapsed = true) { AppearanceSettings() }
+        Group("Advanced", collapsed = true) {
+            if (settings.baseUrl.startsWith("http://")) Text(
+                "⚠ Unencrypted http. That's fine over WireGuard, Tailscale or your own Wi-Fi, because the VPN or network protects it. " +
+                    "If you ever reach this server another way, switch to https.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+            StayReachable()
+            PhoneSync(vm)
+            TextButton(onClick = { vm.disconnect() }) { Text("Disconnect from this server") }
+        }
     }
-    BackHandler { showWeb = false }
+}
+
+/** The server's web interface (or one [view] of it), signed in as this phone. */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun ServerWebPage(vm: MainViewModel, settings: ServerSettings, player: PlayerConnection, view: String, modifier: Modifier) {
+    val context = LocalContext.current
     val base = Uri.parse(settings.baseUrl)
-    AndroidView(modifier = Modifier.fillMaxSize(), factory = { ctx ->
+    AndroidView(modifier = modifier, factory = { ctx ->
         settings.token?.let { tok ->
             val secure = if (base.scheme == "https") "; Secure" else ""
             CookieManager.getInstance().setCookie(settings.baseUrl, "ntt_session=${sessionValue(tok)}; Path=/; HttpOnly$secure; SameSite=Strict")
         }
         WebView(ctx).apply {
+            // Without this the page is told its window has no height and shows only a thin strip.
+            layoutParams = android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
             this.settings.javaScriptEnabled = true      // the web UI needs JS
             this.settings.domStorageEnabled = true
             this.settings.allowFileAccess = false       // no access to the phone's files
@@ -1021,7 +1035,7 @@ fun MoreTab(vm: MainViewModel, settings: ServerSettings, player: PlayerConnectio
                     return true
                 }
             }
-            loadUrl(settings.baseUrl)
+            loadUrl(if (view.isEmpty()) settings.baseUrl else base.buildUpon().appendQueryParameter("view", view).build().toString())
         }
     })
 }

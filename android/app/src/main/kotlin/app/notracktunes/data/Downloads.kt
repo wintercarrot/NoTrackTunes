@@ -1,11 +1,7 @@
 package app.notracktunes.data
 
-import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
-import android.os.Build
-import android.os.Environment
-import android.provider.MediaStore
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -172,46 +168,16 @@ class Downloads(private val context: Context, private val http: OkHttpClient) {
 
     internal fun pinnedIds(): Set<Int> = state.value.pinned
 
-    private fun safe(s: String?, fallback: String) =
-        (s ?: fallback).replace(Regex("""[\\/:*?"<>|\u0000-\u001f]"""), "_").trim().trimStart('.').take(80).ifEmpty { fallback }
-
     /** Download one file. Throws IOException on network trouble; returns null if the server refused it. */
     private fun fetch(api: Api, t: SavedTrack): Uri? {
         val ext = t.format?.takeIf { it.matches(Regex("[a-z0-9]{1,5}")) } ?: "mp3"
-        val name = "${t.trackNo?.let { "%02d ".format(it) } ?: ""}${safe(t.title, "Track ${t.id}")}.$ext"
-        val artist = safe(t.albumartist ?: t.artist, "Unknown artist")
-        val album = safe(t.album, "Unknown album")
+        val name = "${t.trackNo?.let { "%02d ".format(it) } ?: ""}${MusicFolder.safe(t.title, "Track ${t.id}")}.$ext"
         http.newCall(Request.Builder().url(api.streamUrl(t.id)).build()).execute().use { resp ->
             if (!resp.isSuccessful) {
                 if (resp.code >= 500) throw java.io.IOException("HTTP ${resp.code}")
                 return null
             }
-            val body = resp.body
-            if (Build.VERSION.SDK_INT >= 29) {
-                val resolver = context.contentResolver
-                val values = ContentValues().apply {
-                    put(MediaStore.Audio.Media.DISPLAY_NAME, name)
-                    put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/NoTrackTunes/$artist/$album")
-                    put(MediaStore.Audio.Media.IS_PENDING, 1)
-                }
-                val uri = resolver.insert(MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values) ?: return null
-                try {
-                    resolver.openOutputStream(uri)!!.use { out -> body.byteStream().copyTo(out) }
-                    resolver.update(uri, ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING, 0) }, null, null)
-                } catch (e: Exception) {
-                    resolver.delete(uri, null, null); throw e  // no half files
-                }
-                return uri
-            }
-            // Android 8/9: app-specific music folder (no storage permission needed).
-            val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_MUSIC), "$artist/$album").apply { mkdirs() }
-            val f = File(dir, name)
-            val part = File(dir, "$name.part")
-            try {
-                part.outputStream().use { out -> body.byteStream().copyTo(out) }
-                part.renameTo(f)
-            } finally { part.delete() }
-            return Uri.fromFile(f)
+            return MusicFolder.save(context, t.albumartist ?: t.artist, t.album, name) { out -> resp.body.byteStream().copyTo(out) }
         }
     }
 

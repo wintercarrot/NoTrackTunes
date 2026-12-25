@@ -10,6 +10,8 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // Only for NewPipeExtractor (downloads without a server); nothing else may come from here.
+        maven("https://jitpack.io") { content { includeGroupByRegex("com\\.github\\.TeamNewPipe.*") } }
     }
 }
 rootProject.name = "NoTrackTunes"

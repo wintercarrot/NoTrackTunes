@@ -483,6 +483,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** A notracktunes://pair link opened from the camera app or another app. */
     var pendingPairing by mutableStateOf<Pairing?>(null)
 
+    /** Turns a server feature on or off; the server restarts itself for that (a few seconds). */
+    suspend fun setServerFeature(name: String, on: Boolean) {
+        val r = raw("PUT", "api/settings", kotlinx.serialization.json.buildJsonObject {
+            put("features", kotlinx.serialization.json.buildJsonObject { put(name, kotlinx.serialization.json.JsonPrimitive(on)) })
+        }) as? kotlinx.serialization.json.JsonObject
+        if (r?.get("restarting")?.toString() != "true") throw ApiException("Saved. Restart NoTrackTunes on your computer to apply it.")
+        delay(1500)
+        for (i in 1..20) {
+            val f = try { api()?.features() } catch (_: ApiException) { null }
+            if (f != null && f[name] == on) { serverFeatures = f; lyricsOnline = f["lyrics_online"] == true; return }
+            delay(700)
+        }
+        throw ApiException("Saved, but the server isn't back yet. Try again in a moment.")
+    }
+    /** For previews on the download screen (adds the server login only for the server's own address). */
+    val http get() = app.http
+    val serverSettings get() = app.settings.value
+    fun serverUrl(path: String): String? = api()?.url(path)?.toString()
+
     fun disconnect() = viewModelScope.launch { app.settingsRepo.clear() }
 
     fun useLocalOnly() = viewModelScope.launch { app.settingsRepo.useLocalOnly() }
