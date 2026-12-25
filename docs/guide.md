@@ -65,6 +65,7 @@ call is gated behind a feature toggle and listed here:
 | `multiroom`       | Your local Snapcast server | Audio stream (local network only) | ✅ |
 | `sonos`           | Your Sonos speakers (local network only) | Control commands + signed, expiring links to single songs; no Sonos account/cloud | ✅ |
 | `podcasts`        | The podcast feeds / episode hosts you add | Feed and episode requests (your IP, like any podcast app) | ✅ |
+| `auto_tag`        | MusicBrainz + Cover Art Archive | Title + artist of each new download | ✅ |
 | `covers_online`   | MusicBrainz + Cover Art Archive | Album + artist name of albums without a cover, only when you click “Find covers” | ✅ |
 | `sync`            | Your own devices, via Syncthing | Playlists, queue, play counts, device name. Over Syncthing's TLS; no NoTrackTunes server | ✅ |
 
@@ -77,9 +78,24 @@ to install. Turn on *Downloads* in ⚙ Settings → Features (or `NTT_FEATURE_DO
 
 A **Downloads** tab appears in the UI (and *More → Tools → Download music* in the app). Files land in
 `download_path` (default: your first library folder) as `Artist/Title.ext`, exactly like manually added music.
-Audio is extracted without re-encoding and tags are embedded. If YouTube refuses a download (HTTP 403),
+Audio is extracted without re-encoding and tags are embedded.
+
+**File format** (default in ⚙ Settings → Features → Downloads, or per download next to the search box):
+*Original* (never converted), *For Apple Music / iTunes* (keeps what Apple Music can open; YouTube delivers AAC, FLAC becomes
+Apple Lossless, Opus/Ogg becomes AAC), *M4A (AAC)* or *MP3*. Converting happens locally with the bundled ffmpeg.
+
+**Tag downloads automatically** (feature `auto_tag`, off by default) looks each new song up on MusicBrainz and writes its tags
+and cover into the file. It only writes when title, artist, version (live, remix, …) and length clearly match, keeps the tags of
+files that already name their album (it only fills gaps), and records the change in the tag history.
+
+If YouTube refuses a download (HTTP 403),
 NoTrackTunes retries with other YouTube clients automatically; keep yt-dlp current (`uv tool upgrade notracktunes`
 or a new app version) if it keeps failing.
+
+**On the phone** (*More → Tools → Download music*): choose where songs go. *Server library* uses the server's downloads as described
+here (if they're off, you can turn them on right there). *This phone* works without any server: the app itself searches YouTube with
+[NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor) (GPL-3.0) and saves M4A files with title, artist, album and
+cover in Music/NoTrackTunes. It's off until you turn it on, uses no account, and the phone then contacts YouTube directly.
 
 How downloads are contained:
 - yt-dlp runs as a subprocess with an argv list (no shell), `--ignore-config`, a minimal
@@ -101,7 +117,7 @@ NTT_FEATURE_TAGGING=true uv run notracktunes serve
 Open a track's **⋯** menu, then **Edit tags / MusicBrainz…**. Pick a match, review the
 per-field diff, and write only the fields you tick. You can also edit tags manually.
 
-- **Nothing is written without your explicit click.** Empty fields are pre-selected;
+- **Nothing is written without your explicit click** (except by *Tag downloads automatically*, if you turn it on). Empty fields are pre-selected;
   replacing an existing value must be ticked by hand and confirmed.
 - **Every change is reversible.** The old values are read from the file and saved before
   each write. The **Tag history** view reverts any change. If you edited the tags again
@@ -229,6 +245,7 @@ NTT_TLS_CERT=laptop.crt NTT_TLS_KEY=laptop.key uv run notracktunes serve
 | `NTT_DATA_DIR`              | `data_dir`        | platform data dir       |
 | `NTT_HOST` / `NTT_PORT`     | `host` / `port`   | `127.0.0.1` / `8411`    |
 | `NTT_DOWNLOAD_PATH`         | `download_path`   | first library path      |
+| `NTT_DOWNLOAD_FORMAT`       | `download_format` | `original` (or `apple`, `m4a`, `mp3`) |
 | `NTT_LISTENBRAINZ_USER`     | `listenbrainz_user` | none                  |
 | `NTT_LISTENBRAINZ_TOKEN`    | `listenbrainz_token` | none (secret)        |
 | `NTT_DEVICE_NAME`           | `device_name`     | hostname                |
@@ -242,7 +259,7 @@ NTT_TLS_CERT=laptop.crt NTT_TLS_KEY=laptop.key uv run notracktunes serve
 | `NTT_SNAPCAST_HOST` / `_PORT` | `snapcast_host` / `snapcast_port` | `127.0.0.1` / `4953` |
 | `NTT_API_TOKEN`             | `api_token`       | none                    |
 | `NTT_SONOS_PORT`            | `sonos_port`      | `8413` (stream port for Sonos speakers) |
-| `NTT_FEATURE_<NAME>`        | `[features]`      | `false` (`downloads`, `tagging`, `scrobbling`, `recommendations`, `sync`, `multiroom`, `uploads`, `lyrics_online`, `covers_online`, `podcasts`, `sonos`); `watch_folders` is `true` (local only) |
+| `NTT_FEATURE_<NAME>`        | `[features]`      | `false` (`downloads`, `auto_tag`, `tagging`, `scrobbling`, `recommendations`, `sync`, `multiroom`, `uploads`, `lyrics_online`, `covers_online`, `podcasts`, `sonos`); `watch_folders` is `true` (local only) |
 
 ## Architecture
 

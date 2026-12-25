@@ -8,6 +8,7 @@
 <li>Offline radio: endless mixes of similar songs from your own library</li>
 <li>Lyrics (embedded or .lrc), audiobooks remember their position</li>
 <li>Share, properties and delete for songs on the phone</li>
+<li>Optional: download music straight to the phone (contacts YouTube, off until you turn it on)</li>
 <li>Light, dark and black themes, accent colours, English and German</li>
 </ul>
 <p><b>With your own NoTrackTunes server</b> (computer or NAS) you also get playlists and smart playlists, ratings, streaming and downloads to the phone, remote control and handoff between devices, Sonos, podcasts, tag editing with MusicBrainz, duplicate finder and statistics. Pairing uses a QR code and a pinned encrypted connection; nothing goes through a cloud.</p>
